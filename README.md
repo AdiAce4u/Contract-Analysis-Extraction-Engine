@@ -1,4 +1,4 @@
-<h1 align="center">📄 Contract Analysis & Extraction Engine</h1>
+<h1 align="center"> Contract Analysis & Extraction Engine</h1>
 <p align="center">
   <em>An enterprise-grade, LLM-powered document intelligence system for automated legal review.</em>
 </p>
@@ -20,7 +20,7 @@ This project implements an **LLM-as-a-Parser architecture**. By utilizing large 
 
 It was built to prioritize clean, professional engineering architecture, rapid development, and production-ready deterministic outputs.
 
-## ✨ Core Features
+##  Core Features
 
 -  **Entity Extraction:** Automatically identifies parties, key dates, monetary amounts, and jurisdiction.
 -  **Clause Classification:** Categorizes clauses by legal type and business importance.
