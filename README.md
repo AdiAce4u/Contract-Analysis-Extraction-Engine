@@ -12,7 +12,7 @@
 
 ---
 
-## 📖 Overview
+##  Overview
 
 Manual contract review is notoriously slow, expensive, and error-prone. Traditional Machine Learning (ML) workflows require massive annotated datasets, while simple Named Entity Recognition (NER) fails to capture semantic meaning, legal risks, or complex obligations.
 
