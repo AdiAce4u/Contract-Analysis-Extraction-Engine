@@ -4,7 +4,7 @@ import difflib
 import re
 from typing import List, Optional, Tuple
 
-from models import (
+from src.models import (
     CoverageReport,
     Finding,
     FindingValidation,

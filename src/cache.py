@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
-import config
+from src import config
 
 logger = logging.getLogger(__name__)
 

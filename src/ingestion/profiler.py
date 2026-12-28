@@ -11,7 +11,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 import pymupdf
 
-import config
+from src import config
 
 logger = logging.getLogger(__name__)
 

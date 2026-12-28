@@ -14,8 +14,8 @@ from google.genai import types
 from pydantic import BaseModel, ValidationError
 import requests
 
-import config
-from models import ComprehensiveContractAnalysis, ContractComparison
+from src import config
+from src.models import ComprehensiveContractAnalysis, ContractComparison
 
 logger = logging.getLogger(__name__)
 

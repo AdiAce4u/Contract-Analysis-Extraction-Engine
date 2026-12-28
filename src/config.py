@@ -24,7 +24,7 @@ def _load_dotenv(env_path: Path) -> None:
         return
 
 
-_load_dotenv(Path(__file__).resolve().parent / ".env")
+_load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 PROVIDER_GEMINI = "gemini"
 PROVIDER_GROQ = "groq"

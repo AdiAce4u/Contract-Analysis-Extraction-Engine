@@ -7,7 +7,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from ui.theme import get_palette
+from src.ui.theme import get_palette
 
 
 def render_masthead(eyebrow: str, title: str, subtitle: str) -> None:

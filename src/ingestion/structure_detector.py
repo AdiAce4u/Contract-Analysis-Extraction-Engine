@@ -3,7 +3,7 @@
 import re
 from typing import Dict, List, Optional, Tuple
 
-from models import DocumentMetadata, NormalizedDocument, SectionNode, TableData
+from src.models import DocumentMetadata, NormalizedDocument, SectionNode, TableData
 
 # Ordered from coarsest (level 1) to finest (level 3)
 _ARTICLE_RE = re.compile(

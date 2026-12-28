@@ -6,10 +6,10 @@ from typing import List, Optional, Tuple
 
 import pymupdf
 
-import config
-from models import PageText, TableData
-from ocr import OCRBackend, get_default_ocr_backend
-from profiler import DocumentProfile, _measure_garbled_ratio
+from src import config
+from src.ingestion.ocr import OCRBackend, get_default_ocr_backend
+from src.ingestion.profiler import DocumentProfile, _measure_garbled_ratio
+from src.models import PageText, TableData
 
 logger = logging.getLogger(__name__)
 

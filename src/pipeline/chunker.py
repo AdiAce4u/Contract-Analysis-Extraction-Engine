@@ -5,9 +5,9 @@ import math
 import re
 from typing import Callable, List, Optional, Tuple
 
-import config
-from models import NormalizedDocument, SectionNode, TextChunk
-from structure_detector import extract_definitions_sections
+from src import config
+from src.ingestion.structure_detector import extract_definitions_sections
+from src.models import NormalizedDocument, SectionNode, TextChunk
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+(?=[A-Z0-9(\"'])")
 _TERM_DEF_RE = re.compile(r'["“]([A-Z][A-Za-z0-9\s\-/]{1,45})["”]')

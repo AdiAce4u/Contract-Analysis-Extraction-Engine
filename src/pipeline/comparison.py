@@ -9,14 +9,16 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from cache import PipelineCache, build_cache_key
-import config
-from llm_client import (
+from src import config
+from src.cache import PipelineCache, build_cache_key
+from src.ingestion.profiler import DocumentProfile
+from src.ingestion.structure_detector import normalize_heading
+from src.llm.client import (
     AuthError,
     embed_texts_optional,
     generate_structured,
 )
-from models import (
+from src.models import (
     ComparisonPipelineResult,
     ContractComparison,
     Difference,
@@ -24,9 +26,7 @@ from models import (
     PipelineStatus,
     SectionNode,
 )
-from pipeline import prepare_document
-from profiler import DocumentProfile
-from structure_detector import normalize_heading
+from src.pipeline.analysis import prepare_document
 
 logger = logging.getLogger(__name__)
 

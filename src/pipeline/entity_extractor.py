@@ -5,21 +5,21 @@ from typing import List, Optional, Tuple
 
 import json
 
-from chunker import build_preamble_context, compute_request_budget, estimate_tokens
-import config
-from llm_client import (
+from src import config
+from src.llm.client import (
     LLMResult,
     UNTRUSTED_CONTRACT_SYSTEM_INSTRUCTION,
     _make_strict_json_schema,
     generate_structured,
 )
-from models import (
+from src.models import (
     DocumentEntitiesResult,
     DocumentMetadata,
     EntityExtraction,
     NormalizedDocument,
     SectionNode,
 )
+from src.pipeline.chunker import build_preamble_context, compute_request_budget, estimate_tokens
 
 logger = logging.getLogger(__name__)
 

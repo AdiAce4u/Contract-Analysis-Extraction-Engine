@@ -12,14 +12,14 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from comparison import run_comparison_pipeline
-import config
-from llm_client import AuthError
-from models import ComparisonPipelineResult, PipelineResult
-from parser import extract_pages
-from pipeline import run_analysis_pipeline
-from profiler import DocumentProfile, compute_sha256, profile_pdf
-from ui.components import (
+from src import config
+from src.ingestion.parser import extract_pages
+from src.ingestion.profiler import DocumentProfile, compute_sha256, profile_pdf
+from src.llm.client import AuthError
+from src.models import ComparisonPipelineResult, PipelineResult
+from src.pipeline.analysis import run_analysis_pipeline
+from src.pipeline.comparison import run_comparison_pipeline
+from src.ui.components import (
     render_data_table,
     render_kpi_strip,
     render_masthead,
@@ -28,12 +28,12 @@ from ui.components import (
     render_section_head,
     style_altair_chart,
 )
-from ui.pdf_viewer import (
+from src.ui.pdf_viewer import (
     find_query_pages,
     render_page_thumbnails,
     render_pdf_page_with_highlights,
 )
-from ui.theme import build_theme_css, get_palette
+from src.ui.theme import build_theme_css, get_palette
 
 if not logging.getLogger().handlers:
     logging.basicConfig(

@@ -6,17 +6,17 @@ import logging
 import re
 from typing import Callable, Dict, List, Optional, Tuple
 
-from cache import PipelineCache, build_cache_key
-from chunker import (
-    build_preamble_context,
-    chunk_document,
-    compute_request_budget,
-    estimate_tokens,
-    retrieve_relevant_definitions,
+from src import config
+from src.cache import PipelineCache, build_cache_key
+from src.ingestion.normalizer import normalize_document
+from src.ingestion.parser import extract_pages
+from src.ingestion.profiler import DocumentProfile, profile_pdf
+from src.ingestion.structure_detector import (
+    detect_document_metadata,
+    detect_structure,
+    extract_definitions_sections,
 )
-import config
-from entity_extractor import entities_result_to_legacy, extract_document_entities
-from llm_client import (
+from src.llm.client import (
     AuthError,
     ContextLengthError,
     UNTRUSTED_CONTRACT_SYSTEM_INSTRUCTION,
@@ -24,7 +24,7 @@ from llm_client import (
     count_tokens_optional,
     generate_structured,
 )
-from models import (
+from src.models import (
     ChunkAnalysis,
     Clause,
     ComplianceCheck,
@@ -43,15 +43,15 @@ from models import (
     SectionNode,
     TextChunk,
 )
-from normalizer import normalize_document
-from parser import extract_pages
-from profiler import DocumentProfile, profile_pdf
-from structure_detector import (
-    detect_document_metadata,
-    detect_structure,
-    extract_definitions_sections,
+from src.pipeline.chunker import (
+    build_preamble_context,
+    chunk_document,
+    compute_request_budget,
+    estimate_tokens,
+    retrieve_relevant_definitions,
 )
-from validator import build_coverage_report
+from src.pipeline.entity_extractor import entities_result_to_legacy, extract_document_entities
+from src.pipeline.validator import build_coverage_report
 
 logger = logging.getLogger(__name__)
 

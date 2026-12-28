@@ -17,16 +17,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from cache import PipelineCache, build_cache_key
-from chunker import (
-    chunk_document,
-    compute_request_budget,
-    estimate_tokens,
-    retrieve_relevant_definitions,
+from src import config
+from src.cache import PipelineCache, build_cache_key
+from src.ingestion.normalizer import normalize_document
+from src.ingestion.ocr import OCRResult
+from src.ingestion.parser import extract_pages, extract_text_from_pdf
+from src.ingestion.profiler import profile_pdf
+from src.ingestion.structure_detector import (
+    detect_document_metadata,
+    detect_structure,
+    extract_definitions_sections,
+    normalize_heading,
 )
-from comparison import align_sections, run_comparison_pipeline
-import config
-from llm_client import (
+from src.llm.client import (
     AuthError,
     ContextLengthError,
     EmptyResponseError,
@@ -39,7 +42,7 @@ from llm_client import (
     _validate_json_response,
     generate_structured,
 )
-from models import (
+from src.models import (
     ChunkAnalysis,
     ComprehensiveContractAnalysis,
     ContractComparison,
@@ -53,22 +56,19 @@ from models import (
     ReconciledItem,
     ReductionOutput,
 )
-from normalizer import normalize_document
-from ocr import OCRResult
-from parser import extract_pages, extract_text_from_pdf
-from pipeline import (
+from src.pipeline.analysis import (
     _is_overlap_only_finding,
     deduplicate_findings,
     run_analysis_pipeline,
 )
-from profiler import profile_pdf
-from structure_detector import (
-    detect_document_metadata,
-    detect_structure,
-    extract_definitions_sections,
-    normalize_heading,
+from src.pipeline.chunker import (
+    chunk_document,
+    compute_request_budget,
+    estimate_tokens,
+    retrieve_relevant_definitions,
 )
-from validator import build_coverage_report, locate_quote_in_document
+from src.pipeline.comparison import align_sections, run_comparison_pipeline
+from src.pipeline.validator import build_coverage_report, locate_quote_in_document
 
 
 def _make_pdf(pages_content: list[str], add_table_on_page: int | None = None, add_scanned_page: bool = False) -> bytes:
@@ -140,7 +140,7 @@ class ContractPipelineTests(unittest.TestCase):
             Obligations=[],
             Compliance=[],
         )
-        with patch("pipeline.generate_structured") as mock_gen:
+        with patch("src.pipeline.analysis.generate_structured") as mock_gen:
             mock_gen.return_value = LLMResult(
                 data=mock_analysis,
                 provider="gemini",
@@ -201,7 +201,7 @@ class ContractPipelineTests(unittest.TestCase):
 
     # Scenario 5: Giant paragraph exceeding chunk limit splits without dropping text
     def test_05_giant_paragraph_split(self) -> None:
-        from models import NormalizedDocument, OffsetMapping, PageText
+        from src.models import NormalizedDocument, OffsetMapping, PageText
         giant = "The Supplier shall indemnify Buyer for third-party claims. " * 300
         full_text = f"Section 1.1 Indemnity\n{giant}"
         norm = NormalizedDocument(
@@ -348,7 +348,7 @@ class ContractPipelineTests(unittest.TestCase):
                 entity="Commencement Date", value="March 1, 2026", source_page=2, confidence="high"
             ),
         )
-        from entity_extractor import entities_result_to_legacy
+        from src.pipeline.entity_extractor import entities_result_to_legacy
         legacy, evidence = entities_result_to_legacy(res)
         self.assertEqual(legacy.Effective_Date, "January 1, 2026")
         self.assertEqual(legacy.Commencement_Date, "March 1, 2026")
@@ -411,7 +411,7 @@ class ContractPipelineTests(unittest.TestCase):
                 )
             ]
         )
-        with patch("comparison.generate_structured") as mock_gen:
+        with patch("src.pipeline.comparison.generate_structured") as mock_gen:
             mock_gen.return_value = LLMResult(
                 data=mock_diff,
                 provider="gemini",
@@ -473,8 +473,8 @@ class ContractPipelineTests(unittest.TestCase):
                 model_version="openai/gpt-oss-120b",
             )
 
-        with patch("pipeline.generate_structured", side_effect=_flaky_first_run), \
-             patch("entity_extractor.generate_structured", side_effect=_flaky_first_run):
+        with patch("src.pipeline.analysis.generate_structured", side_effect=_flaky_first_run), \
+             patch("src.pipeline.entity_extractor.generate_structured", side_effect=_flaky_first_run):
             first = run_analysis_pipeline(
                 pdf, api_key="k", provider="groq", max_concurrency=1, enable_llm_reduce=False, cache=self.cache
             )
@@ -511,8 +511,8 @@ class ContractPipelineTests(unittest.TestCase):
                 model_version="openai/gpt-oss-120b",
             )
 
-        with patch("pipeline.generate_structured", side_effect=_succeed_resume), \
-             patch("entity_extractor.generate_structured", side_effect=_succeed_resume):
+        with patch("src.pipeline.analysis.generate_structured", side_effect=_succeed_resume), \
+             patch("src.pipeline.entity_extractor.generate_structured", side_effect=_succeed_resume):
             second = run_analysis_pipeline(
                 pdf, api_key="k", provider="groq", max_concurrency=1, enable_llm_reduce=False, cache=self.cache
             )
@@ -540,8 +540,8 @@ class ContractPipelineTests(unittest.TestCase):
                 raise RateLimitError("429", retry_after=0.01)
             return ChunkAnalysis(), "gemini-3.5-flash-lite"
 
-        with patch("llm_client._call_gemini", side_effect=_fake_call), \
-             patch("llm_client.time.sleep") as mock_sleep:
+        with patch("src.llm.client._call_gemini", side_effect=_fake_call), \
+             patch("src.llm.client.time.sleep") as mock_sleep:
             res = generate_structured(
                 prompt="hi",
                 response_schema=ChunkAnalysis,
@@ -559,7 +559,7 @@ class ContractPipelineTests(unittest.TestCase):
             auth_attempts["n"] += 1
             raise AuthError("Invalid API key")
 
-        with patch("llm_client._call_gemini", side_effect=_fail_auth):
+        with patch("src.llm.client._call_gemini", side_effect=_fail_auth):
             with self.assertRaises(AuthError):
                 generate_structured(
                     prompt="hi",
@@ -606,8 +606,8 @@ class ContractPipelineTests(unittest.TestCase):
                 model_version="openai/gpt-oss-120b",
             )
 
-        with patch("pipeline.generate_structured", side_effect=_ctx_overflow), \
-             patch("entity_extractor.generate_structured", side_effect=_ctx_overflow):
+        with patch("src.pipeline.analysis.generate_structured", side_effect=_ctx_overflow), \
+             patch("src.pipeline.entity_extractor.generate_structured", side_effect=_ctx_overflow):
             res = run_analysis_pipeline(
                 pdf, api_key="k", provider="groq", max_concurrency=1, enable_llm_reduce=False, cache=self.cache
             )
@@ -639,8 +639,8 @@ class ContractPipelineTests(unittest.TestCase):
 
     # Scenario 21: contract_type uses EntityEvidence + strict schema strips defaults
     def test_21_contract_type_evidence_and_strict_schema(self) -> None:
-        from entity_extractor import entities_result_to_legacy
-        from llm_client import _make_strict_json_schema
+        from src.pipeline.entity_extractor import entities_result_to_legacy
+        from src.llm.client import _make_strict_json_schema
 
         strict = _make_strict_json_schema(DocumentEntitiesResult.model_json_schema())
         ct_schema = strict["properties"]["contract_type"]
@@ -689,8 +689,8 @@ class ContractPipelineTests(unittest.TestCase):
             }
             return resp
 
-        with patch("llm_client.requests.post", side_effect=_fake_groq_post), \
-             patch("llm_client.time.sleep"):
+        with patch("src.llm.client.requests.post", side_effect=_fake_groq_post), \
+             patch("src.llm.client.time.sleep"):
             out = generate_structured(
                 prompt="Extract findings.",
                 response_schema=ChunkAnalysis,
@@ -730,8 +730,8 @@ class ContractPipelineTests(unittest.TestCase):
                 model_version="openai/gpt-oss-120b",
             )
 
-        with patch("pipeline.generate_structured", side_effect=_fail_entities), \
-             patch("entity_extractor.generate_structured", side_effect=_fail_entities):
+        with patch("src.pipeline.analysis.generate_structured", side_effect=_fail_entities), \
+             patch("src.pipeline.entity_extractor.generate_structured", side_effect=_fail_entities):
             res = run_analysis_pipeline(
                 pdf, api_key="k", provider="groq", max_concurrency=1, enable_llm_reduce=False, cache=self.cache
             )

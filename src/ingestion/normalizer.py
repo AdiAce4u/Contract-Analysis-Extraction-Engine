@@ -4,7 +4,7 @@ from collections import Counter
 import re
 from typing import List, Tuple
 
-from models import NormalizedDocument, OffsetMapping, PageText, TableData
+from src.models import NormalizedDocument, OffsetMapping, PageText, TableData
 
 _PAGE_NUM_RE = re.compile(
     r"^\s*(?:page\s+\d+(?:\s+of\s+\d+)?|\d+\s*/\s*\d+|-\s*\d+\s*-|\d+)\s*$",
