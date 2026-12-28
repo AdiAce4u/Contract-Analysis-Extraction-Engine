@@ -11,6 +11,7 @@ env/
 # Environment variables and secrets
 .env
 .env.*
+!.env.example
 .streamlit/secrets.toml
 
 # OS and editor metadata
@@ -23,3 +24,18 @@ Thumbs.db
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+
+# Local pipeline cache, databases & logs
+.cache/
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+*.tmp
+*.bak
+
+# Local datasets, generated docs & Windows download metadata
+data/
+ARCHITECTURE_CONTEXT.md
+*:Zone.Identifier

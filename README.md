@@ -101,16 +101,5 @@ graph TD
 └── README.md             # Project documentation
 ```
 
-##  What I Learned
 
-Building this project solidified my understanding of modern AI engineering patterns:
-*   **LLM Determinism:** Moving beyond basic chat interfaces to use LLMs as reliable data-transformation engines via strict JSON schemas.
-*   **Context Window Optimization:** Managing large documents effectively within API constraints.
-*   **Modular Architecture:** Keeping UI, extraction logic, and data models strictly separated (PEP-8 compliant).
 
-##  Contact & Portfolio
-
-Created by **Aditya** – Undergraduate Student. 
-
-*   **[LinkedIn](https://linkedin.com/in/aditya-atreya-51336331b)** 
-*   **[Github](https://github.com/AdiAce4u)** 
