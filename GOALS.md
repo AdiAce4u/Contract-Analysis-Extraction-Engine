@@ -12,7 +12,7 @@ A local, single-user legal contract analysis workstation that extracts **15 cano
 - **Frozen versions:**
   - Prompt: `PROMPT_VERSION = "3.1.0"`
   - Schema: `SCHEMA_VERSION = "3.1.0"`
-  - Parser: `PARSER_VERSION = "2.1.0"`
+  - Parser: `PARSER_VERSION = "2.1.1"`
   - Chunker: `CHUNKER_VERSION = "2.1.0"`
   - Evaluation matching rules: `eval/MATCHING_RULES.md` `v1.2.0`
   - Auto-accept rules: `eval/AUTO_ACCEPT_RULES.md` `v2.0.0`

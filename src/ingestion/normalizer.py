@@ -173,8 +173,19 @@ def normalize_document(pages: List[PageText]) -> NormalizedDocument:
             )
 
         all_warnings.extend(page_warnings)
+        is_effectively_blank = page.is_blank or (
+            not cleaned.strip()
+            and not page.tables
+            and page.extraction_method == "pymupdf_text"
+        )
         normalized_pages.append(
-            page.model_copy(update={"text": cleaned, "warnings": page_warnings})
+            page.model_copy(
+                update={
+                    "text": cleaned,
+                    "is_blank": is_effectively_blank,
+                    "warnings": page_warnings,
+                }
+            )
         )
 
     return NormalizedDocument(

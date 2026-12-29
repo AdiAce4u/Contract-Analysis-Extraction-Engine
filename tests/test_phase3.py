@@ -560,6 +560,96 @@ class TestPhase3GuardrailsTokensAndVersions(unittest.TestCase):
             self.assertEqual(saved["governing_law"]["decision"], "corrected")
             self.assertEqual(saved["governing_law"]["corrected_value"], "New York")
 
+    def test_page_number_only_page_marked_blank_after_normalization(self) -> None:
+        from src.ingestion.normalizer import normalize_document
+
+        pages = [
+            PageText(page_number=1, text="Body clause text here.", raw_text="Body clause text here.", extraction_method="pymupdf_text"),
+            PageText(page_number=2, text="11", raw_text="11", extraction_method="pymupdf_text", is_blank=False),
+        ]
+        norm = normalize_document(pages)
+        self.assertFalse(norm.pages[0].is_blank)
+        self.assertEqual(norm.pages[1].text, "")
+        self.assertTrue(norm.pages[1].is_blank)
+
+    def test_pdf_highlighter_handles_smart_quotes_and_short_queries(self) -> None:
+        from src.ui.pdf_viewer import render_pdf_page_with_highlights
+
+        doc = pymupdf.open()
+        doc.new_page().insert_textbox(
+            pymupdf.Rect(50, 50, 560, 760),
+            'The term "Initial Term" - 30 days. State of NY.',
+            fontsize=11,
+        )
+        pdf = doc.tobytes()
+        doc.close()
+
+        # Curly quotes & en-dash should match straight quotes / dash on PDF
+        _png, total, count = render_pdf_page_with_highlights(
+            pdf, 1, highlight_query="The term \u201cInitial Term\u201d \u2013 30 days", dpi=36
+        )
+        self.assertEqual(total, 1)
+        self.assertGreater(count, 0)
+
+        # Short 2-char query ("NY") should also highlight
+        _png2, _tot2, count2 = render_pdf_page_with_highlights(pdf, 1, highlight_query="NY", dpi=36)
+        self.assertGreater(count2, 0)
+
+        # Full / partial / none highlight mode reporting
+        from src.ui.pdf_viewer import render_pdf_page_with_highlight_status
+
+        _p_full, _t_f, c_full, m_full = render_pdf_page_with_highlight_status(
+            pdf, 1, highlight_query='The term "Initial Term" - 30 days.', dpi=36
+        )
+        self.assertEqual(m_full, "full")
+        self.assertGreater(c_full, 0)
+
+        long_prefix = 'The term "Initial Term" - 30 days. State of NY. '
+        _p_part, _t_p, c_part, m_part = render_pdf_page_with_highlight_status(
+            pdf, 1, highlight_query=long_prefix + "EXTRA NONEXISTENT TAIL WORDS FOR PARTIAL CHECK", dpi=36
+        )
+        self.assertEqual(m_part, "partial")
+        self.assertGreater(c_part, 0)
+
+        _p_none, _t_n, c_none, m_none = render_pdf_page_with_highlight_status(
+            pdf, 1, highlight_query="completely absent string xyz", dpi=36
+        )
+        self.assertEqual((c_none, m_none), (0, "none"))
+
+    def test_validator_matched_page_propagates_to_individual_spans(self) -> None:
+        doc = pymupdf.open()
+        for pno in range(1, 5):
+            page = doc.new_page()
+            body = f"Page {pno} filler text. " * 20
+            if pno == 4:
+                body += " Governing Law: State of Delaware."
+            page.insert_textbox(pymupdf.Rect(50, 50, 560, 760), body, fontsize=10)
+        pdf = doc.tobytes()
+        doc.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch("src.pipeline.analysis.generate_structured") as mock_gen:
+                mock_gen.return_value = LLMResult(
+                    data=ChunkFieldExtraction(
+                        fields=[
+                            FieldRecord(
+                                field_id="governing_law",
+                                status="found",
+                                value="Delaware",
+                                quote="Governing Law: State of Delaware.",
+                                page=1,  # Deliberately wrong LLM page guess!
+                            )
+                        ]
+                    ),
+                    provider="gemini",
+                    requested_model=config.GEMINI_MODEL,
+                    model_version="gemini-3.5-flash-lite",
+                )
+                res = run_analysis_pipeline(pdf, api_key="k", provider="gemini", cache=PipelineCache(td))
+        fr = res.field_results["governing_law"]
+        self.assertEqual(fr.page, 4)
+        self.assertEqual(fr.spans[0].page, 4)
+
     def test_daily_limit_stops_saves_progress_and_allows_resume(self) -> None:
         doc = pymupdf.open()
         for i in range(1, 5):

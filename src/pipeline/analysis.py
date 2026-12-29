@@ -1046,6 +1046,14 @@ def run_analysis_pipeline(
                     for i in range(1, len(res.spans) + 1)
                     if f"{fid}_s{i}" in val_map
                 ]
+                for i_s, sp in enumerate(res.spans):
+                    sv = val_map.get(f"{fid}_s{i_s + 1}")
+                    if sv and sv.matched_page is not None:
+                        sp.page = sv.matched_page
+                for i_a, alt in enumerate(res.alternatives):
+                    av = val_map.get(f"{fid}_s{i_a + 1}")
+                    if av and av.matched_page is not None:
+                        alt.page = av.matched_page
                 if span_vs:
                     res.verified = all(v.verified for v in span_vs)
                     res.quote_match_method = span_vs[0].match_method if res.verified else next(
@@ -1087,6 +1095,8 @@ def run_analysis_pipeline(
                     res.quote_char_end = v.char_end
                     if v.matched_page is not None:
                         res.page = v.matched_page
+                        for sp in res.spans:
+                            sp.page = v.matched_page
                     res.validation_note = v.note
                 sup, drv, sup_reason = check_value_supported_by_quote(
                     fid, spec.field_type, res.value, res.quote

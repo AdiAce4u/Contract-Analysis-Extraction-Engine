@@ -81,7 +81,7 @@ GEMINI_EMBEDDING_MODEL = os.environ.get("GEMINI_EMBEDDING_MODEL", "text-embeddin
 CACHE_DIR = os.environ.get("CONTRACT_CACHE_DIR", ".cache")
 
 # Version identifiers for cache invalidation
-PARSER_VERSION = "2.1.0"
+PARSER_VERSION = "2.1.1"
 CHUNKER_VERSION = "2.1.0"
 PROMPT_VERSION = "3.1.0"
 SCHEMA_VERSION = "3.1.0"

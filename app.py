@@ -32,7 +32,7 @@ from src.ui.components import (
 from src.ui.pdf_viewer import (
     find_query_pages,
     render_page_thumbnails,
-    render_pdf_page_with_highlights,
+    render_pdf_page_with_highlight_status,
 )
 from src.ui.theme import build_theme_css, get_palette
 
@@ -704,7 +704,7 @@ def _page_extraction_studio() -> None:
         hl_query = st.session_state.get("studio_highlight", "")
         if view_mode == "Rendered PDF":
             try:
-                png_bytes, total_pg, hits = render_pdf_page_with_highlights(
+                png_bytes, total_pg, hits, hl_mode = render_pdf_page_with_highlight_status(
                     entry["bytes"],
                     page_number=cur_page,
                     highlight_query=hl_query,
@@ -714,10 +714,17 @@ def _page_extraction_studio() -> None:
                 st.markdown('<div class="ci-viewer-frame">', unsafe_allow_html=True)
                 st.image(png_bytes, width="stretch")
                 st.markdown("</div>", unsafe_allow_html=True)
-                hl_note = f" · Highlighted {hits} region(s)" if hits else (
-                    " · Highlight not on this page" if hl_query else ""
-                )
+                if hl_mode == "full":
+                    hl_note = f" · Highlighted {hits} region(s) (full quote)"
+                elif hl_mode == "partial":
+                    hl_note = f" · Partial highlight only ({hits} region(s) — leading excerpt matched)"
+                elif hl_query:
+                    hl_note = " · Highlight not on this page"
+                else:
+                    hl_note = ""
                 st.caption(f"Page {cur_page} / {total_pg}{hl_note}")
+                if hl_mode == "partial":
+                    st.warning("Partial highlight only: the full quote could not be matched verbatim on this page; verify the surrounding text.")
             except Exception:
                 logger.exception("Failed to render PDF page %d", cur_page)
                 st.error("Unable to render PDF page.")
