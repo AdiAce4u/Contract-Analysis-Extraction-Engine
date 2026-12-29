@@ -19,6 +19,7 @@ from src.llm.client import AuthError
 from src.models import ComparisonPipelineResult, PipelineResult
 from src.pipeline.analysis import run_analysis_pipeline
 from src.pipeline.comparison import run_comparison_pipeline
+from src.review_store import ReviewStore
 from src.ui.components import (
     render_data_table,
     render_kpi_strip,
@@ -183,6 +184,53 @@ def _get_cache_stats() -> Tuple[int, int]:
         return 0, 0
 
 
+def _get_review_store() -> ReviewStore:
+    store = st.session_state.get("review_store_instance")
+    if store is None:
+        store = ReviewStore()
+        st.session_state["review_store_instance"] = store
+    return store
+
+
+def _build_field_review_rows(
+    sha: str,
+    result: PipelineResult,
+    decisions: Dict[str, Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for fid, fr in result.field_results.items():
+        dec = decisions.get(fid)
+        human_decision = dec["decision"] if dec else None
+        corrected_val = dec.get("corrected_value") if dec else None
+        note = dec.get("reviewer_note") if dec else None
+        final_value = corrected_val if (human_decision == "corrected" and corrected_val is not None) else (fr.value or "")
+        rows.append(
+            {
+                "Field": fid,
+                "Final Value": final_value or "—",
+                "Original Value": fr.value or "—",
+                "Confidence Band": fr.confidence_band,
+                "Review Flag": fr.review_status,
+                "Human Decision": human_decision or "—",
+                "Reviewer Note": note or "—",
+                "Status": fr.status,
+                "Reasons": ", ".join(fr.review_reasons) if fr.review_reasons else "—",
+                "Page": fr.page if fr.page is not None else "—",
+                "Match": fr.quote_match_method or "—",
+                "Offsets": (
+                    f"{fr.quote_char_start}-{fr.quote_char_end}"
+                    if fr.quote_char_start is not None
+                    else "—"
+                ),
+                "Spans": len(fr.spans) if fr.spans else (1 if fr.status in ("found", "conflict") else 0),
+                "Conflicts": len(fr.alternatives) if fr.status == "conflict" else 0,
+                "Quote": fr.quote or "",
+                "SHA-256": sha[:12],
+            }
+        )
+    return rows
+
+
 def _get_active_context() -> Tuple[Optional[str], Optional[Dict[str, Any]], Optional[DocumentProfile], Optional[PipelineResult]]:
     sha = st.session_state.get("active_doc_sha")
     if not sha or sha not in st.session_state["doc_store"]:
@@ -220,10 +268,6 @@ with st.sidebar:
     _cur_pcfg = config.get_provider_config(_cur_provider)
     conc_key = f"max_conc_{_cur_provider}"
     st.session_state.setdefault(conc_key, _cur_pcfg.max_concurrency)
-    st.caption(
-        "Single-user local mode using backend `.env` keys. "
-        "If hosted for others, each user needs their own API key."
-    )
     with st.expander("Pipeline Options", expanded=False):
         st.caption("Single-pass 15-field extraction with deterministic code merge (no LLM reduce).")
         st.checkbox(
@@ -533,16 +577,24 @@ def _page_extraction_studio() -> None:
             opts = {f"{v['name']} ({k[:8]})": k for k, v in store.items()}
             inv = {v: k for k, v in opts.items()}
             cur_sha = st.session_state.get("active_doc_sha")
-            cur_idx = list(opts.values()).index(cur_sha) if cur_sha in inv else 0
+            if cur_sha not in inv:
+                cur_sha = next(iter(opts.values()))
+                _set_active_document(cur_sha)
+            target_label = inv[cur_sha]
+            if st.session_state.get("studio_doc_picker_synced") != cur_sha:
+                st.session_state["studio_doc_picker"] = target_label
+                st.session_state["studio_doc_picker_synced"] = cur_sha
+            elif st.session_state.get("studio_doc_picker") not in opts:
+                st.session_state["studio_doc_picker"] = target_label
             picked = st.selectbox(
                 "Active Document",
                 list(opts.keys()),
-                index=cur_idx,
                 label_visibility="collapsed",
                 key="studio_doc_picker",
             )
             if opts[picked] != cur_sha:
                 _set_active_document(opts[picked])
+                st.session_state["studio_doc_picker_synced"] = opts[picked]
 
     sha, entry, profile, result = _get_active_context()
     with bar_r:
@@ -581,10 +633,23 @@ def _page_extraction_studio() -> None:
         unsafe_allow_html=True,
     )
 
-    if result and result.status == "PARTIALLY_COMPLETED":
+    if result and result.status == "FAILED":
+        err_detail = result.error_summary or (
+            "; ".join(result.failed_chunk_errors[:2]) if result.failed_chunk_errors else "All chunks failed."
+        )
+        st.error(f"ANALYSIS FAILED — {err_detail}")
+    elif result and result.status == "PARTIALLY_COMPLETED":
+        extra_bits: List[str] = []
+        if result.failed_chunks:
+            extra_bits.append(f"failed chunks: {result.failed_chunks}")
+        if result.unread_pages:
+            extra_bits.append(f"unread pages: {result.unread_pages}")
+        if result.stopped_reason:
+            extra_bits.append(f"stopped: {result.stopped_reason}")
+        detail = f" ({'; '.join(extra_bits)})" if extra_bits else ""
         st.warning(
-            f"PARTIALLY COMPLETED — {result.successful_chunks}/{result.total_chunks} chunks succeeded "
-            f"(failed: {result.failed_chunks or 'none'}). Use Retry Failed Chunks to resume via cache."
+            f"PARTIALLY COMPLETED — {result.successful_chunks}/{result.total_chunks} chunks succeeded"
+            f"{detail}. Use Retry Failed Chunks to resume via cache."
         )
 
     col_doc, col_ext, col_val = st.columns([1.22, 1.05, 0.98], gap="medium")
@@ -697,7 +762,75 @@ def _page_extraction_studio() -> None:
                 )
         else:
             analysis = result.analysis
-            t_ent, t_cls, t_obl = st.tabs(["Entities", "Clauses", "Obligations"])
+            review_store = _get_review_store()
+            decisions = review_store.get_for_document(sha)
+            t_fields, t_ent, t_cls, t_obl = st.tabs(["15 Fields & Review", "Entities", "Clauses", "Obligations"])
+            with t_fields:
+                if not result.field_results:
+                    st.caption("No tracked field results.")
+                else:
+                    fr_rows = _build_field_review_rows(sha, result, decisions)
+                    display_cols = ["Field", "Final Value", "Confidence Band", "Review Flag", "Human Decision", "Page"]
+                    render_data_table(pd.DataFrame(fr_rows)[display_cols], max_height=290)
+
+                    field_ids = list(result.field_results.keys())
+                    sel_fid = st.selectbox("Select field to inspect / review", options=field_ids, key="studio_review_fid")
+                    sel_fr = result.field_results[sel_fid]
+                    sel_dec = decisions.get(sel_fid)
+                    st.caption(
+                        f"Status: {sel_fr.status} · Band: {sel_fr.confidence_band} · "
+                        f"Match: {sel_fr.quote_match_method or '—'} · Page: {sel_fr.page or '—'}"
+                        + (f" · Reasons: {', '.join(sel_fr.review_reasons)}" if sel_fr.review_reasons else "")
+                    )
+                    if sel_fr.quote:
+                        st.caption(f"Quote: {sel_fr.quote[:240]}")
+                    if sel_fr.page or sel_fr.quote:
+                        if st.button("Show Page & Highlight Quote", key="studio_hl_btn", width="stretch"):
+                            _jump_to_evidence(sel_fr.page, sel_fr.quote)
+                            st.rerun()
+
+                    with st.form(key=f"review_form_{sha[:8]}_{sel_fid}"):
+                        default_val = (
+                            sel_dec.get("corrected_value")
+                            if (sel_dec and sel_dec.get("decision") == "corrected" and sel_dec.get("corrected_value"))
+                            else (sel_fr.value or "")
+                        )
+                        corr_input = st.text_input("Value (edit to correct)", value=default_val)
+                        note_input = st.text_input("Reviewer note (optional)", value=(sel_dec.get("reviewer_note") or "") if sel_dec else "")
+                        c_acc, c_cor = st.columns(2)
+                        acc_clicked = c_acc.form_submit_button("Accept", width="stretch")
+                        cor_clicked = c_cor.form_submit_button("Save Correction", width="stretch")
+                        if acc_clicked:
+                            review_store.save_decision(
+                                doc_sha256=sha,
+                                field_id=sel_fid,
+                                decision="accepted",
+                                reviewer_note=note_input,
+                                original_value=sel_fr.value,
+                                original_review_status=sel_fr.review_status,
+                                prompt_version=result.prompt_version,
+                                schema_version=result.schema_version,
+                                parser_version=result.parser_version,
+                                chunker_version=result.chunker_version,
+                            )
+                            st.success(f"Accepted '{sel_fid}'.")
+                            st.rerun()
+                        if cor_clicked:
+                            review_store.save_decision(
+                                doc_sha256=sha,
+                                field_id=sel_fid,
+                                decision="corrected",
+                                corrected_value=corr_input,
+                                reviewer_note=note_input,
+                                original_value=sel_fr.value,
+                                original_review_status=sel_fr.review_status,
+                                prompt_version=result.prompt_version,
+                                schema_version=result.schema_version,
+                                parser_version=result.parser_version,
+                                chunker_version=result.chunker_version,
+                            )
+                            st.success(f"Saved correction for '{sel_fid}'.")
+                            st.rerun()
             with t_ent:
                 ent_rows = [
                     {"Field": k.replace("_", " "), "Value": v if v else "—"}
@@ -870,30 +1003,28 @@ def _page_structured_data() -> None:
         return
 
     analysis = result.analysis
-    if result.field_results:
-        render_section_head("Tracked Fields (15)")
-        fr_rows = [
-            {
-                "Field": fr.field_id,
-                "Status": fr.status,
-                "Review": fr.review_status,
-                "Band": fr.confidence_band,
-                "Value": fr.value or "—",
-                "Page": fr.page if fr.page is not None else "—",
-                "Match": fr.quote_match_method or "—",
-                "Offsets": f"{fr.quote_char_start}-{fr.quote_char_end}" if fr.quote_char_start is not None else "—",
-                "Reasons": ", ".join(fr.review_reasons) if fr.review_reasons else "—",
-                "Spans": len(fr.spans) if fr.spans else (1 if fr.status in ("found", "conflict") else 0),
-                "Conflicts": len(fr.alternatives) if fr.status == "conflict" else 0,
-                "Quote": (fr.quote or "—")[:180],
-            }
-            for fr in result.field_results.values()
-        ]
-        render_data_table(pd.DataFrame(fr_rows))
+    review_store = _get_review_store()
+    decisions = review_store.get_for_document(sha)
+    review_rows = _build_field_review_rows(sha, result, decisions) if result.field_results else []
+    if review_rows:
+        render_section_head("Tracked Fields (15) — Review & Overrides")
+        display_df = pd.DataFrame(review_rows).drop(columns=["SHA-256"])
+        display_df["Quote"] = display_df["Quote"].apply(lambda q: (q or "—")[:180])
+        render_data_table(display_df)
         if result.discarded_findings:
             st.caption(
                 f"Discarded {result.discarded_findings} finding(s): {result.discarded_reasons}"
             )
+        jump_fid = st.selectbox(
+            "Jump to field evidence in Extraction Studio",
+            options=[r["Field"] for r in review_rows],
+            key="sd_jump_fid",
+        )
+        if st.button("Open Page & Highlight in Studio", key="sd_jump_btn"):
+            jfr = result.field_results[jump_fid]
+            _jump_to_evidence(jfr.page, jfr.quote)
+            _navigate_to("Extraction Studio")
+            st.rerun()
 
     render_section_head("Core Entities")
     ent_rows = [
@@ -978,14 +1109,27 @@ def _page_structured_data() -> None:
         "discarded_findings": result.discarded_findings,
         "discarded_reasons": result.discarded_reasons,
         "field_results": {k: v.model_dump() for k, v in result.field_results.items()},
+        "human_reviews": decisions,
         "analysis": analysis.model_dump(),
     }
-    st.download_button(
-        "Export JSON Bundle",
-        data=json.dumps(export_payload, indent=2),
-        file_name=f"{Path(entry['name']).stem}_analysis.json",
-        mime="application/json",
-    )
+    dl_json_col, dl_csv_col = st.columns(2)
+    with dl_json_col:
+        st.download_button(
+            "Export JSON Bundle",
+            data=json.dumps(export_payload, indent=2),
+            file_name=f"{Path(entry['name']).stem}_analysis.json",
+            mime="application/json",
+            width="stretch",
+        )
+    with dl_csv_col:
+        csv_df = pd.DataFrame(review_rows) if review_rows else pd.DataFrame(ent_rows)
+        st.download_button(
+            "Export CSV Table",
+            data=csv_df.to_csv(index=False),
+            file_name=f"{Path(entry['name']).stem}_fields.csv",
+            mime="text/csv",
+            width="stretch",
+        )
 
 
 # --- SECTION 6: COMPARISON ---

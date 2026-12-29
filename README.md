@@ -80,7 +80,7 @@ graph TD
 
 ### Usage
 
-> **Deployment scope:** This application is **single-user and intended for local use** with backend `.env` API keys (`GEMINI_API_KEY` / `GROQ_API_KEY`). If you host it for multiple users, each user must provide their own API key.
+> **Deployment scope & API key guarantee:** This application is **single-user and intended for local use** with backend `.env` API keys (`GEMINI_API_KEY` / `GROQ_API_KEY`). One backend key serving a single local user satisfies the key-isolation guarantee **only in single-user local mode** (no key is rendered in the UI, written to logs, exported, or cached). If you host the app for multiple users, that single backend key does **not** satisfy per-user isolation — each user must supply their own API key.
 
 1.  **Launch the Streamlit application:**
     ```bash

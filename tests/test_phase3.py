@@ -428,6 +428,138 @@ class TestPhase3GuardrailsTokensAndVersions(unittest.TestCase):
         for key in ('"reported_models"', '"prompt_version"', '"schema_version"', '"parser_version"', '"chunker_version"'):
             self.assertIn(key, app_src)
 
+    def test_not_found_vs_failed_explicit(self) -> None:
+        doc = pymupdf.open()
+        doc.new_page().insert_textbox(
+            pymupdf.Rect(50, 50, 560, 760),
+            "Governing Law: State of Delaware. " * 3,
+            fontsize=10,
+        )
+        pdf = doc.tobytes()
+        doc.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch("src.pipeline.analysis.generate_structured") as mock_gen:
+                mock_gen.return_value = LLMResult(
+                    data=ChunkFieldExtraction(fields=[]),
+                    provider="gemini",
+                    requested_model=config.GEMINI_MODEL,
+                    model_version="gemini-3.5-flash-lite",
+                )
+                ok_res = run_analysis_pipeline(pdf, api_key="k", provider="gemini", cache=PipelineCache(td))
+            self.assertEqual(ok_res.status, "COMPLETED")
+            self.assertEqual(ok_res.field_results["insurance"].status, "not_found")
+            self.assertEqual(ok_res.field_results["insurance"].review_status, "needs_review")
+
+        with tempfile.TemporaryDirectory() as td2:
+            with patch("src.pipeline.analysis.generate_structured", side_effect=RuntimeError("boom")):
+                fail_res = run_analysis_pipeline(pdf, api_key="k", provider="gemini", cache=PipelineCache(td2))
+            self.assertEqual(fail_res.status, "FAILED")
+            self.assertEqual(fail_res.field_results["insurance"].status, "failed")
+            self.assertEqual(fail_res.field_results["insurance"].review_status, "failed")
+
+    def test_every_document_ends_in_defined_status_with_readable_reason(self) -> None:
+        defined = {"COMPLETED", "PARTIALLY_COMPLETED", "FAILED"}
+        # Blank PDF
+        blank_doc = pymupdf.open()
+        blank_doc.new_page()
+        blank_pdf = blank_doc.tobytes()
+        blank_doc.close()
+        with tempfile.TemporaryDirectory() as td:
+            r_blank = run_analysis_pipeline(blank_pdf, api_key="k", provider="gemini", cache=PipelineCache(td))
+        self.assertIn(r_blank.status, defined)
+        self.assertEqual(r_blank.status, "FAILED")
+        self.assertTrue(r_blank.error_summary and len(r_blank.error_summary) > 10)
+
+        # Fully scanned PDF
+        with tempfile.TemporaryDirectory() as td:
+            r_scan = run_analysis_pipeline(_make_scanned_pdf(1), api_key="k", provider="gemini", cache=PipelineCache(td))
+        self.assertIn(r_scan.status, defined)
+        self.assertEqual(r_scan.status, "FAILED")
+        self.assertTrue(r_scan.error_summary and "scanned" in r_scan.error_summary.lower())
+
+        # Valid digital PDF with chunk error
+        good_doc = pymupdf.open()
+        good_doc.new_page().insert_textbox(pymupdf.Rect(50, 50, 560, 760), "Agreement text. " * 10, fontsize=10)
+        good_pdf = good_doc.tobytes()
+        good_doc.close()
+        with tempfile.TemporaryDirectory() as td:
+            with patch("src.pipeline.analysis.generate_structured", side_effect=RuntimeError("provider outage")):
+                r_err = run_analysis_pipeline(good_pdf, api_key="k", provider="gemini", cache=PipelineCache(td))
+        self.assertIn(r_err.status, defined)
+        self.assertEqual(r_err.status, "FAILED")
+        self.assertTrue(r_err.failed_chunk_errors)
+
+    def test_no_api_key_in_logs_cache_or_exports(self) -> None:
+        sentinel_key = "TEST_SECRET_KEY_NEVER_LEAK_9876543210"
+        doc = pymupdf.open()
+        doc.new_page().insert_textbox(
+            pymupdf.Rect(50, 50, 560, 760),
+            "Governing Law: State of Delaware. " * 3,
+            fontsize=10,
+        )
+        pdf = doc.tobytes()
+        doc.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            cache = PipelineCache(td)
+            with self.assertLogs("src", level="INFO") as log_cm:
+                with patch("src.pipeline.analysis.generate_structured") as mock_gen:
+                    mock_gen.return_value = LLMResult(
+                        data=ChunkFieldExtraction(
+                            fields=[
+                                FieldRecord(
+                                    field_id="governing_law",
+                                    status="found",
+                                    value="Delaware",
+                                    quote="Governing Law: State of Delaware.",
+                                    page=1,
+                                )
+                            ]
+                        ),
+                        provider="gemini",
+                        requested_model=config.GEMINI_MODEL,
+                        model_version="gemini-3.5-flash-lite",
+                    )
+                    res = run_analysis_pipeline(pdf, api_key=sentinel_key, provider="gemini", cache=cache)
+
+            # 1. Check logs
+            joined_logs = "\n".join(log_cm.output)
+            self.assertNotIn(sentinel_key, joined_logs)
+
+            # 2. Check serialized result / export payload
+            res_json = res.model_dump_json()
+            self.assertNotIn(sentinel_key, res_json)
+
+            # 3. Check raw SQLite cache file contents
+            db_bytes = (Path(td) / "pipeline_cache.sqlite3").read_bytes()
+            self.assertNotIn(sentinel_key.encode("utf-8"), db_bytes)
+
+    def test_review_store_isolated_from_pipeline_cache(self) -> None:
+        from src.review_store import ReviewStore
+
+        with tempfile.TemporaryDirectory() as td:
+            cache = PipelineCache(td)
+            store = ReviewStore(td)
+            self.assertNotEqual(cache.db_path, store.db_path)
+
+            cache.set("k1", level="chunk", file_sha256="abc123", payload={"ok": True})
+            store.save_decision(
+                doc_sha256="abc123",
+                field_id="governing_law",
+                decision="corrected",
+                corrected_value="New York",
+                reviewer_note="Verified from Amendment 1",
+                original_value="Delaware",
+                original_review_status="needs_review",
+            )
+            # Clearing pipeline cache MUST NOT remove human review decisions
+            cache.delete_for_file("abc123")
+            self.assertIsNone(cache.get("k1"))
+            saved = store.get_for_document("abc123")
+            self.assertEqual(saved["governing_law"]["decision"], "corrected")
+            self.assertEqual(saved["governing_law"]["corrected_value"], "New York")
+
     def test_daily_limit_stops_saves_progress_and_allows_resume(self) -> None:
         doc = pymupdf.open()
         for i in range(1, 5):
