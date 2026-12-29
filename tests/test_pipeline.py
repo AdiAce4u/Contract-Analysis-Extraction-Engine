@@ -776,6 +776,43 @@ class ContractPipelineTests(unittest.TestCase):
         self.assertEqual(cov.validated_findings, 0)
         self.assertEqual(cov.status_label, "complete_with_unvalidated_evidence")
 
+    # Scenario 24: Quote changing "30 days" to "60 days" (fuzzy match) is NEVER auto-accepted
+    def test_24_numeric_quote_change_never_auto_accepted(self) -> None:
+        pdf = _make_pdf([
+            "Section 4.1 Payment Terms\n"
+            "Client shall pay all undisputed invoices within 30 days of receipt."
+        ])
+        norm = normalize_document(extract_pages(pdf))
+        altered_quote = "Client shall pay all undisputed invoices within 60 days of receipt."
+        verified, method, score, page = locate_quote_in_document(
+            altered_quote, norm, hint_page=1
+        )
+        self.assertFalse(verified)
+        self.assertEqual(method, "fuzzy")
+        self.assertGreaterEqual(score, 0.82)
+        self.assertEqual(page, 1)
+
+        cov = build_coverage_report(
+            doc=norm,
+            chunks=[],
+            successful_chunks=1,
+            failed_chunks=[],
+            findings=[
+                Finding(
+                    finding_id="f_30_60",
+                    category="OBLIGATION",
+                    description="Pay undisputed invoices within 60 days.",
+                    source_quote=altered_quote,
+                    source_page=1,
+                )
+            ],
+            validation_enabled=True,
+        )
+        self.assertEqual(cov.validated_findings, 0)
+        self.assertEqual(cov.unvalidated_findings, 1)
+        self.assertEqual(cov.status_label, "complete_with_unvalidated_evidence")
+        self.assertIn("needs human review", (cov.finding_validations[0].note or "").lower())
+
 
 if __name__ == "__main__":
     unittest.main()

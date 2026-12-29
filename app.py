@@ -125,6 +125,12 @@ def _register_document(name: str, file_bytes: bytes, source: str = "upload") -> 
     return digest
 
 
+def _navigate_to(section: str) -> None:
+    """Safely switch the active page and sync the sidebar radio on next rerun."""
+    st.session_state["pending_nav"] = section
+    st.rerun()
+
+
 def _set_active_document(digest: str, reset_viewer: bool = True) -> None:
     st.session_state["active_doc_sha"] = digest
     if reset_viewer or st.session_state.get("studio_last_sha") != digest:
@@ -195,10 +201,15 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
     st.markdown("---")
+    if "pending_nav" in st.session_state:
+        target_nav = st.session_state.pop("pending_nav")
+        if target_nav in NAV_SECTIONS:
+            st.session_state["nav_radio"] = target_nav
+            st.session_state["ui_nav"] = target_nav
+    st.session_state.setdefault("nav_radio", st.session_state["ui_nav"])
     nav_choice = st.radio(
         "Workspace",
         options=NAV_SECTIONS,
-        index=NAV_SECTIONS.index(st.session_state["ui_nav"]),
         label_visibility="collapsed",
         key="nav_radio",
     )
@@ -373,8 +384,7 @@ def _page_overview() -> None:
                 _set_active_document(sha)
                 st.caption(f"Registered {uploaded.name} — SHA-256: {sha[:16]}")
                 if st.button("Open in Extraction Studio", type="primary", key="ov_open_studio"):
-                    st.session_state["ui_nav"] = "Extraction Studio"
-                    st.rerun()
+                    _navigate_to("Extraction Studio")
             except ValueError as e:
                 st.error(str(e))
 
@@ -420,8 +430,7 @@ def _page_document_register() -> None:
         chosen_label = st.selectbox("Select session document", list(options.keys()), key="reg_sel_doc")
         if st.button("Open Selected in Studio", type="primary", key="reg_open_session"):
             _set_active_document(options[chosen_label])
-            st.session_state["ui_nav"] = "Extraction Studio"
-            st.rerun()
+            _navigate_to("Extraction Studio")
     else:
         st.caption("No documents uploaded in this session yet.")
 
@@ -481,8 +490,7 @@ def _page_document_register() -> None:
                 with st.spinner("Profiling document pages..."):
                     _get_cached_profile(raw)
                 _set_active_document(sha)
-                st.session_state["ui_nav"] = "Extraction Studio"
-                st.rerun()
+                _navigate_to("Extraction Studio")
             except ValueError as e:
                 st.error(str(e))
             except Exception:
@@ -882,7 +890,10 @@ def _page_structured_data() -> None:
             }
             for o in analysis.Obligations
         ]
-        render_data_table(pd.DataFrame(rows)) if rows else st.caption("No obligations.")
+        if rows:
+            render_data_table(pd.DataFrame(rows))
+        else:
+            st.caption("No obligations.")
     with t2:
         rows = [
             {
@@ -896,7 +907,10 @@ def _page_structured_data() -> None:
             }
             for c in analysis.Clauses
         ]
-        render_data_table(pd.DataFrame(rows)) if rows else st.caption("No clauses.")
+        if rows:
+            render_data_table(pd.DataFrame(rows))
+        else:
+            st.caption("No clauses.")
     with t3:
         rows = [
             {
@@ -909,7 +923,10 @@ def _page_structured_data() -> None:
             }
             for cp in analysis.Compliance
         ]
-        render_data_table(pd.DataFrame(rows)) if rows else st.caption("No compliance checks.")
+        if rows:
+            render_data_table(pd.DataFrame(rows))
+        else:
+            st.caption("No compliance checks.")
 
     export_payload = {
         "document": entry["name"],

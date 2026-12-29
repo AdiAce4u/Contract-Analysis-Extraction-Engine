@@ -82,20 +82,22 @@ def locate_quote_in_document(
         overlap = sum(1 for t in set(q_tokens) if t in p_ocr) / len(set(q_tokens))
         if overlap < 0.65:
             continue
-        # Slide approximate window around best matching anchor token
+        # Slide a quote-length window around the best matching anchor token
         anchor = max(q_tokens, key=len)
-        start_idx = p_ocr.find(anchor)
-        if start_idx >= 0:
-            win_start = max(0, start_idx - q_len)
-            win_end = min(len(p_ocr), start_idx + q_len * 2)
-            window = p_ocr[win_start:win_end]
-            ratio = difflib.SequenceMatcher(None, q_ocr, window).quick_ratio()
+        anchor_idx = p_ocr.find(anchor)
+        if anchor_idx >= 0:
+            q_anchor_pos = q_ocr.find(anchor)
+            est_start = max(0, anchor_idx - q_anchor_pos)
+            est_end = min(len(p_ocr), est_start + q_len)
+            window = p_ocr[est_start:est_end]
+            ratio = difflib.SequenceMatcher(None, q_ocr, window).ratio()
             if ratio > best_score:
                 best_score = ratio
                 best_page = page.page_number
 
     if best_score >= 0.82:
-        return True, "fuzzy", round(best_score, 3), best_page
+        # Every fuzzy match is flagged as needs review and never auto-accepted.
+        return False, "fuzzy", round(best_score, 3), best_page
 
     return False, "not_found", round(best_score, 3), None
 
@@ -116,7 +118,7 @@ def validate_findings(
         elif method == "not_found":
             note = "Quoted evidence could not be located in the extracted document text."
         elif method == "fuzzy":
-            note = "Matched fuzzily (possible OCR or whitespace variance)."
+            note = "Fuzzy match only — needs human review (not auto-accepted)."
         results.append(
             FindingValidation(
                 finding_id=f.finding_id,

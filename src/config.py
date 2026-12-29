@@ -18,13 +18,14 @@ def _load_dotenv(env_path: Path) -> None:
             key, value = line.split("=", 1)
             key = key.strip()
             value = value.strip().strip('"').strip("'")
-            if key and key not in os.environ:
+            if key and not os.environ.get(key, "").strip():
                 os.environ[key] = value
     except OSError:
         return
 
 
-_load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+_load_dotenv(_ENV_PATH)
 
 PROVIDER_GEMINI = "gemini"
 PROVIDER_GROQ = "groq"
@@ -175,7 +176,12 @@ def get_api_key(provider: str) -> str:
             f"Unsupported provider '{provider}'. Expected one of: {', '.join(SUPPORTED_PROVIDERS)}."
         )
     env_name = PROVIDER_API_KEY_ENV[normalized]
-    return os.environ.get(env_name, "").strip()
+    value = os.environ.get(env_name, "").strip()
+    if not value:
+        # Re-read .env in case credentials were added after the server started.
+        _load_dotenv(_ENV_PATH)
+        value = os.environ.get(env_name, "").strip()
+    return value
 
 
 def is_provider_configured(provider: str) -> bool:
