@@ -410,24 +410,33 @@ def merge_field_results(
             ordered_unique.append(cand)
 
         primary = ordered_unique[0]
-        is_conflict = len(ordered_unique) > 1
+        all_records = [c.record for c in ordered_unique]
+        is_conflict = (len(ordered_unique) > 1) and (spec.cardinality == "single")
         final_status = "conflict" if is_conflict else "found"
+
+        # For multi-span parties, expose all distinct values joined cleanly for UI / value scoring
+        if fid == "parties" and len(ordered_unique) > 1:
+            unique_vals = [c.record.value for c in ordered_unique if c.record.value]
+            merged_value: Optional[str] = "; ".join(unique_vals) if unique_vals else primary.record.value
+        else:
+            merged_value = primary.record.value
 
         merged_results[fid] = MergedFieldResult(
             field_id=fid,
             status=final_status,
-            value=primary.record.value,
+            value=merged_value,
             quote=primary.record.quote,
             page=primary.record.page,
             section=primary.section,
             chunk_ids=contributing_chunks,
-            alternatives=[c.record for c in ordered_unique] if is_conflict else [],
+            spans=all_records,
+            alternatives=all_records if is_conflict else [],
         )
 
-        # Create validation Finding(s) for every kept candidate so conflict quotes are also checked
+        # Create validation Finding(s) for EVERY kept span so all quotes are verified
         category = "ENTITY" if spec.group == "core" else "CLAUSE"
-        for alt_idx, cand in enumerate(ordered_unique, start=1):
-            suffix = f"_alt{alt_idx}" if is_conflict else ""
+        for span_idx, cand in enumerate(ordered_unique, start=1):
+            suffix = f"_s{span_idx}" if len(ordered_unique) > 1 else ""
             findings_for_validation.append(
                 Finding(
                     finding_id=f"{fid}{suffix}",
@@ -441,7 +450,7 @@ def merge_field_results(
                     source_end_offset=cand.end_offset,
                     chunk_id=cand.chunk_id,
                     reconciliation_status="CONFLICTING" if is_conflict else "CONFIRMED",
-                    merged_from_ids=contributing_chunks if alt_idx == 1 else [cand.chunk_id],
+                    merged_from_ids=contributing_chunks if span_idx == 1 else [cand.chunk_id],
                 )
             )
 
@@ -482,18 +491,45 @@ def _merged_fields_to_analysis(field_results: Dict[str, MergedFieldResult]) -> C
 
         if spec.group == "core":
             if res.status in ("found", "conflict"):
-                entity_evidence.append(
-                    EntityEvidence(
-                        entity=spec.name,
-                        value=res.value or res.quote,
-                        source_page=res.page,
-                        source_section=res.section,
-                        source_quote=res.quote,
-                        precedence_note="Conflict across chunks" if res.status == "conflict" else None,
+                if spec.cardinality == "multiple" and res.spans:
+                    for sp in res.spans:
+                        entity_evidence.append(
+                            EntityEvidence(
+                                entity=spec.name,
+                                value=sp.value or sp.quote,
+                                source_page=sp.page,
+                                source_section=res.section,
+                                source_quote=sp.quote,
+                            )
+                        )
+                else:
+                    entity_evidence.append(
+                        EntityEvidence(
+                            entity=spec.name,
+                            value=res.value or res.quote,
+                            source_page=res.page,
+                            source_section=res.section,
+                            source_quote=res.quote,
+                            precedence_note="Conflict across chunks" if res.status == "conflict" else None,
+                        )
                     )
-                )
         else:
-            if res.status in ("found", "conflict"):
+            if res.status == "found" and res.spans:
+                for sp in res.spans:
+                    clauses.append(
+                        Clause(
+                            Type=spec.name,
+                            Description=sp.value or sp.quote or spec.name,
+                            Importance="Medium",
+                            source_page=sp.page,
+                            source_section=res.section,
+                            source_quote=sp.quote,
+                            source_chunk_id=res.chunk_ids[0] if res.chunk_ids else None,
+                            source_finding_ids=[spec.id],
+                            reconciliation_status="CONFIRMED",
+                        )
+                    )
+            elif res.status in ("found", "conflict"):
                 clauses.append(
                     Clause(
                         Type=spec.name,
@@ -615,6 +651,8 @@ def run_analysis_pipeline(
     max_concurrency: Optional[int] = None,
     cache: Optional[PipelineCache] = None,
     progress_callback: Optional[ProgressCallback] = None,
+    precomputed_doc: Optional[NormalizedDocument] = None,
+    document_sha256: Optional[str] = None,
 ) -> PipelineResult:
     """
     Run the single-pass 15-field contract extraction pipeline.
@@ -639,9 +677,18 @@ def run_analysis_pipeline(
             progress_callback(msg, max(0.0, min(1.0, frac)))
 
     _emit("Preparing and normalizing document...", 0.05)
-    doc_profile, norm_doc, sections, metadata, doc_cache_hits = prepare_document(
-        file_bytes, profile=profile, cache=pipe_cache
-    )
+    if precomputed_doc is not None:
+        norm_doc = precomputed_doc
+        doc_sha = document_sha256 or hashlib.sha256(norm_doc.full_text.encode("utf-8")).hexdigest()
+        doc_cache_hits = 0
+        sections = detect_structure(norm_doc)
+        metadata = detect_document_metadata(norm_doc, sections)
+        doc_profile_sha = doc_sha
+    else:
+        doc_profile, norm_doc, sections, metadata, doc_cache_hits = prepare_document(
+            file_bytes, profile=profile, cache=pipe_cache
+        )
+        doc_profile_sha = doc_profile.sha256
     warnings: List[str] = list(norm_doc.warnings)
     reported_models: List[str] = []
     cache_hits = doc_cache_hits
@@ -712,7 +759,7 @@ def run_analysis_pipeline(
         local_discards: Dict[str, int] = {}
         ck = build_cache_key(
             level="chunk",
-            file_sha256=doc_profile.sha256,
+            file_sha256=doc_profile_sha,
             chunk_sha256=chunk.chunk_sha256,
             provider=pcfg.provider,
             model_id=model_id,
@@ -760,7 +807,7 @@ def run_analysis_pipeline(
                 sub_sha = hashlib.sha256(st_text.encode("utf-8")).hexdigest()
                 sub_ck = build_cache_key(
                     level="chunk",
-                    file_sha256=doc_profile.sha256,
+                    file_sha256=doc_profile_sha,
                     chunk_sha256=sub_sha,
                     provider=pcfg.provider,
                     model_id=model_id,
@@ -794,7 +841,7 @@ def run_analysis_pipeline(
                         pipe_cache.set(
                             sub_ck,
                             level="chunk",
-                            file_sha256=doc_profile.sha256,
+                            file_sha256=doc_profile_sha,
                             payload={
                                 "model_version": rep_model,
                                 "field_extraction": sub_raw.model_dump(),
@@ -807,7 +854,7 @@ def run_analysis_pipeline(
             pipe_cache.set(
                 ck,
                 level="chunk",
-                file_sha256=doc_profile.sha256,
+                file_sha256=doc_profile_sha,
                 payload={"model_version": rep_model, "field_extraction": raw_obj.model_dump()},
             )
         cands = _extract_chunk_candidates(raw_obj, chunk, local_discards)
@@ -913,27 +960,30 @@ def run_analysis_pipeline(
         validation_enabled=use_validation,
     )
 
-    # Propagate validator verdict onto MergedFieldResult
+    # Propagate validator verdict onto MergedFieldResult (checking ALL spans)
     if use_validation and coverage.finding_validations:
         val_map = {v.finding_id: v for v in coverage.finding_validations}
         for fid, res in field_results.items():
-            if res.status == "found":
-                v = val_map.get(fid)
-                if v:
-                    res.verified = v.verified
-                    res.validation_note = v.note
-            elif res.status == "conflict":
-                alt_vs = [
-                    val_map[f"{fid}_alt{i}"]
-                    for i in range(1, len(res.alternatives) + 1)
-                    if f"{fid}_alt{i}" in val_map
-                ]
-                if alt_vs:
-                    res.verified = all(v.verified for v in alt_vs)
-                    unverified = sum(1 for v in alt_vs if not v.verified)
-                    res.validation_note = (
-                        f"{unverified} conflicting quote(s) need review." if unverified else None
-                    )
+            if res.status in ("found", "conflict"):
+                if len(res.spans) > 1:
+                    span_vs = [
+                        val_map[f"{fid}_s{i}"]
+                        for i in range(1, len(res.spans) + 1)
+                        if f"{fid}_s{i}" in val_map
+                    ]
+                    if span_vs:
+                        res.verified = all(v.verified for v in span_vs)
+                        unverified = sum(1 for v in span_vs if not v.verified)
+                        if unverified:
+                            label = "conflicting quote(s)" if res.status == "conflict" else "span quote(s)"
+                            res.validation_note = f"{unverified} {label} need review."
+                        else:
+                            res.validation_note = None
+                else:
+                    v = val_map.get(fid)
+                    if v:
+                        res.verified = v.verified
+                        res.validation_note = v.note
 
     total_discarded = sum(discard_counts.values())
     coverage.discarded_findings = total_discarded

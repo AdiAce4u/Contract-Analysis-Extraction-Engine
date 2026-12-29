@@ -298,10 +298,191 @@ def _prf(tp: int, fp: int, fn: int) -> Tuple[float, float, float]:
     return round(prec, 4), round(rec, 4), round(f1, 4)
 
 
+_DATE_MDY_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{2,4})\b")
+_DATE_ISO_RE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
+_MONTH_NAMES_PATTERN = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_MONTH_NUM = {
+    "january": 1, "february": 2, "march": 3, "april": 4,
+    "may": 5, "june": 6, "july": 7, "august": 8,
+    "september": 9, "october": 10, "november": 11, "december": 12,
+}
+_DATE_MONTH_FIRST_RE = re.compile(
+    rf"\b({_MONTH_NAMES_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b",
+    re.IGNORECASE,
+)
+_DATE_DAY_FIRST_RE = re.compile(
+    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:day\s+of\s+)?({_MONTH_NAMES_PATTERN})\.?,?\s+(\d{{4}})\b",
+    re.IGNORECASE,
+)
+
+
+def _expand_year(year: int) -> int:
+    if year < 100:
+        return 2000 + year if year <= 35 else 1900 + year
+    return year
+
+
+def parse_date_value(text: str) -> Optional[Tuple[int, int, int]]:
+    """Parse a canonical (year, month, day) date from CUAD Answer or extracted text."""
+    if not text:
+        return None
+    s = unicodedata.normalize("NFKC", text).translate(_QUOTE_TRANS).strip()
+    if not s:
+        return None
+
+    for rx, order in (
+        (_DATE_ISO_RE, "ymd"),
+        (_DATE_MDY_RE, "mdy"),
+        (_DATE_MONTH_FIRST_RE, "mname_d_y"),
+        (_DATE_DAY_FIRST_RE, "d_mname_y"),
+    ):
+        m = rx.search(s)
+        if not m:
+            continue
+        try:
+            if order == "ymd":
+                y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            elif order == "mdy":
+                mo, d, y = int(m.group(1)), int(m.group(2)), _expand_year(int(m.group(3)))
+            elif order == "mname_d_y":
+                mo = _MONTH_NUM[_MONTH_MAP[m.group(1).lower()]]
+                d, y = int(m.group(2)), int(m.group(3))
+            else:
+                d = int(m.group(1))
+                mo = _MONTH_NUM[_MONTH_MAP[m.group(2).lower()]]
+                y = int(m.group(3))
+            if 1 <= mo <= 12 and 1 <= d <= 31 and 1900 <= y <= 2150:
+                return (y, mo, d)
+        except (KeyError, ValueError):
+            continue
+    return None
+
+
+def _normalize_party_name(name: str) -> str:
+    s = unicodedata.normalize("NFKC", name).translate(_QUOTE_TRANS)
+    # Strip parenthetical alias annotations like ("Company") or ("Licensor", "MA")
+    s = re.sub(r"\([^)]*\)", " ", s)
+    s = s.lower()
+    s = re.sub(r"[.,;:!?'\"`]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def split_party_names(text: str) -> List[str]:
+    """Split party values into normalized individual entity names."""
+    if not text or not text.strip():
+        return []
+    raw_parts = [p for p in re.split(r"[;\n]+", text) if p.strip()]
+    if len(raw_parts) == 1 and re.search(r"\band\b", raw_parts[0], re.IGNORECASE):
+        # Only split on 'and' if it looks like a flat list without long prose
+        if len(raw_parts[0]) <= 180:
+            raw_parts = re.split(r"\s+\band\b\s+", raw_parts[0], flags=re.IGNORECASE)
+    cleaned: List[str] = []
+    seen: set = set()
+    for part in raw_parts:
+        np = _normalize_party_name(part)
+        if np and np not in seen:
+            seen.add(np)
+            cleaned.append(np)
+    return cleaned
+
+
+def score_core_value(
+    field_spec: FieldSpec,
+    pred_value: Optional[str],
+    gold_answer: Optional[str],
+) -> Dict[str, object]:
+    """Score a core field's extracted value against master_clauses.csv *-Answer."""
+    gold_raw = (gold_answer or "").strip()
+    if not gold_raw or gold_raw.lower() in {"none", "no", "n/a", "[]"}:
+        return {"applicable": False, "exact": False, "f1": None, "reason": "no_gold_answer"}
+
+    pred_raw = (pred_value or "").strip()
+    if not pred_raw:
+        return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred"}
+
+    if field_spec.field_type == "date":
+        g_date = parse_date_value(gold_raw)
+        if g_date is None:
+            return {"applicable": False, "exact": False, "f1": None, "reason": "unparseable_gold_date"}
+        p_date = parse_date_value(pred_raw)
+        if p_date is None:
+            return {"applicable": True, "exact": False, "f1": 0.0, "reason": "unparseable_pred_date"}
+        ok = p_date == g_date
+        return {
+            "applicable": True,
+            "exact": ok,
+            "f1": 1.0 if ok else 0.0,
+            "reason": "date_exact" if ok else "date_mismatch",
+        }
+
+    if field_spec.field_type == "jurisdiction":
+        g_jur = extract_jurisdiction_tokens(gold_raw)
+        if not g_jur:
+            return {"applicable": False, "exact": False, "f1": None, "reason": "no_gold_jur_tokens"}
+        p_jur = extract_jurisdiction_tokens(pred_raw)
+        if not p_jur:
+            return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred_jur"}
+        ok = p_jur == g_jur
+        common = len(p_jur & g_jur)
+        prec = common / len(p_jur)
+        rec = common / len(g_jur)
+        f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) else 0.0
+        return {
+            "applicable": True,
+            "exact": ok,
+            "f1": round(f1, 4),
+            "reason": "jurisdiction_exact" if ok else "jurisdiction_mismatch",
+        }
+
+    if field_spec.field_type == "entity_list":
+        g_parties = split_party_names(gold_raw)
+        if not g_parties:
+            return {"applicable": False, "exact": False, "f1": None, "reason": "no_gold_parties"}
+        p_parties = split_party_names(pred_raw)
+        if not p_parties:
+            return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred_parties"}
+
+        # Greedy 1-to-1 matching by exact normalized string or token_f1 >= 0.80
+        used_p: set = set()
+        matched = 0
+        for gp in g_parties:
+            best_i = -1
+            best_sim = 0.0
+            for pi, pp in enumerate(p_parties):
+                if pi in used_p:
+                    continue
+                if pp == gp:
+                    best_i, best_sim = pi, 1.0
+                    break
+                sim, _, _ = token_f1(pp, gp)
+                if sim > best_sim:
+                    best_i, best_sim = pi, sim
+            if best_i >= 0 and best_sim >= 0.80:
+                used_p.add(best_i)
+                matched += 1
+        prec = matched / len(p_parties)
+        rec = matched / len(g_parties)
+        f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) else 0.0
+        exact = matched == len(g_parties) and matched == len(p_parties)
+        return {
+            "applicable": True,
+            "exact": exact,
+            "f1": round(f1, 4),
+            "reason": "parties_exact" if exact else ("parties_partial" if matched else "parties_mismatch"),
+        }
+
+    return {"applicable": False, "exact": False, "f1": None, "reason": "non_core_field"}
+
+
 def score_run(
     records: Sequence[Mapping[str, object]],
     gold_by_title: Mapping[str, Mapping[str, List[str]]],
     context_by_title: Optional[Mapping[str, str]] = None,
+    core_answers_by_title: Optional[Mapping[str, Mapping[str, str]]] = None,
     fields: Sequence[FieldSpec] = FIELDS,
 ) -> Dict[str, object]:
     """Aggregate document-level records into per-field and macro/micro summaries.
@@ -326,6 +507,9 @@ def score_run(
             "pred_quotes": 0,
             "grounded_quotes": 0,
             "numeric_conflicts": 0,
+            "value_support": 0,
+            "value_exact_hits": 0,
+            "value_f1_sum": 0.0,
         }
         for f in fields
     }
@@ -342,16 +526,31 @@ def score_run(
         scored_docs += 1
         gold_fields = gold_by_title.get(title, {})
         pred_fields = rec.get("predictions") or {}
+        pred_values = rec.get("pred_values") or {}
+        core_answers = (core_answers_by_title or {}).get(title, {})
         source_text = (context_by_title or {}).get(title, "")
 
         doc_fields: Dict[str, object] = {}
         for f in fields:
+            raw_pred_list = pred_fields.get(f.id, [])  # type: ignore[arg-type]
             res = score_field_instance(
-                pred_spans=pred_fields.get(f.id, []),  # type: ignore[arg-type]
+                pred_spans=raw_pred_list,
                 gold_spans=gold_fields.get(f.id, []),
                 field_spec=f,
                 source_text=source_text,
             )
+            if f.group == "core" and core_answers_by_title is not None:
+                pv = pred_values.get(f.id) if isinstance(pred_values, Mapping) else None  # type: ignore[union-attr]
+                if not pv and raw_pred_list:
+                    pv = "; ".join(str(x) for x in raw_pred_list if str(x).strip())
+                vscore = score_core_value(f, pv, core_answers.get(f.id))
+                res["value_score"] = vscore
+                if vscore["applicable"]:
+                    st_f = field_stats[f.id]
+                    st_f["value_support"] = int(st_f["value_support"]) + 1  # type: ignore[arg-type]
+                    if vscore["exact"]:
+                        st_f["value_exact_hits"] = int(st_f["value_exact_hits"]) + 1  # type: ignore[arg-type]
+                    st_f["value_f1_sum"] = float(st_f["value_f1_sum"]) + float(vscore["f1"] or 0.0)  # type: ignore[arg-type]
             doc_fields[f.id] = res
             st = field_stats[f.id]
             st[res["presence"]] = int(st[res["presence"]]) + 1  # type: ignore[index]
@@ -375,6 +574,8 @@ def score_run(
     tot_gold_pos = tot_exact = tot_strict = tot_partial = 0
     tot_span_f1_sum = 0.0
     tot_pred_q = tot_grounded_q = tot_num_conflicts = 0
+    tot_val_support = tot_val_exact = 0
+    tot_val_f1_sum = 0.0
     macro_f1_all: List[float] = []
     macro_f1_core: List[float] = []
     macro_f1_clause: List[float] = []
@@ -410,6 +611,9 @@ def score_run(
             "grounded_quotes": gq,
             "grounded_quote_rate": round(_safe_div(gq, pq), 4) if pq else None,
             "numeric_conflicts": nc,
+            "value_support": int(st["value_support"]),
+            "value_exact_acc": round(_safe_div(int(st["value_exact_hits"]), int(st["value_support"])), 4) if int(st["value_support"]) else None,
+            "value_mean_f1": round(_safe_div(float(st["value_f1_sum"]), int(st["value_support"])), 4) if int(st["value_support"]) else None,
         }
 
         tot_tp += tp
@@ -424,6 +628,9 @@ def score_run(
         tot_pred_q += pq
         tot_grounded_q += gq
         tot_num_conflicts += nc
+        tot_val_support += int(st["value_support"])
+        tot_val_exact += int(st["value_exact_hits"])
+        tot_val_f1_sum += float(st["value_f1_sum"])
 
         macro_f1_all.append(f1)
         if f.group == "core":
@@ -452,6 +659,9 @@ def score_run(
         "total_grounded_quotes": tot_grounded_q,
         "grounded_quote_rate": round(_safe_div(tot_grounded_q, tot_pred_q), 4) if tot_pred_q else None,
         "numeric_conflict_count": tot_num_conflicts,
+        "core_value_support": tot_val_support,
+        "core_value_exact_acc": round(_safe_div(tot_val_exact, tot_val_support), 4) if tot_val_support else None,
+        "core_value_mean_f1": round(_safe_div(tot_val_f1_sum, tot_val_support), 4) if tot_val_support else None,
     }
 
     return {
@@ -476,19 +686,22 @@ def format_markdown_report(summary: Mapping[str, object], title: str = "Evaluati
         f"- **Mean Best-Span F1 (gold+):** {agg['mean_best_span_f1']:.4f}",
         f"- **Doc Hit Recall (exact / strict / partial):** {agg['doc_exact_recall']:.4f} / {agg['doc_strict_recall']:.4f} / {agg['doc_partial_recall']:.4f}",
         f"- **Grounded Quote Rate:** {agg['grounded_quote_rate'] if agg['grounded_quote_rate'] is not None else 'N/A'} ({agg['total_grounded_quotes']}/{agg['total_pred_quotes']})",
+        f"- **Core Value Scoring (master_clauses.csv):** exact={agg['core_value_exact_acc'] if agg['core_value_exact_acc'] is not None else 'N/A'} | mean_F1={agg['core_value_mean_f1'] if agg['core_value_mean_f1'] is not None else 'N/A'} (support={agg['core_value_support']})",
         f"- **Numeric/Date Conflicts Blocked:** {agg['numeric_conflict_count']}",
         "",
-        "| Field | Group | Pos | Pred+ | P | R | F1 | Span F1 | Exact | Strict | Partial | Grounded | Conflicts |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Field | Group | Pos | Pred+ | P | R | F1 | Span F1 | Exact | Strict | Partial | Grounded | ValExact | ValF1 | Conflicts |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for f in FIELDS:
         row = per_field[f.id]
         gr = f"{row['grounded_quote_rate']:.2f}" if row["grounded_quote_rate"] is not None else "-"
+        ve = f"{row['value_exact_acc']:.2f}" if row.get("value_exact_acc") is not None else "-"
+        vf = f"{row['value_mean_f1']:.2f}" if row.get("value_mean_f1") is not None else "-"
         lines.append(
             f"| {row['field_id']} | {row['group']} | {row['support_pos']} | {row['pred_pos']} | "
             f"{row['presence_precision']:.2f} | {row['presence_recall']:.2f} | {row['presence_f1']:.2f} | "
             f"{row['mean_best_span_f1']:.2f} | {row['doc_exact_recall']:.2f} | {row['doc_strict_recall']:.2f} | "
-            f"{row['doc_partial_recall']:.2f} | {gr} | {row['numeric_conflicts']} |"
+            f"{row['doc_partial_recall']:.2f} | {gr} | {ve} | {vf} | {row['numeric_conflicts']} |"
         )
     if agg["error_docs"]:
         lines.extend(["", "## Errors", ""])

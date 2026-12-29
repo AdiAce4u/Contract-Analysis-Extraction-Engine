@@ -859,6 +859,53 @@ class ContractPipelineTests(unittest.TestCase):
         self.assertGreaterEqual(groq_budget, config.MIN_CHUNK_TOKENS)
         self.assertLessEqual(groq_budget, config.get_provider_config("groq").chunk_max_input_tokens)
 
+    # Scenario 28: Multi-span fields (parties, clauses) keep all spans WITHOUT false conflicts
+    def test_28_multispan_parties_and_clauses_no_false_conflict(self) -> None:
+        c1 = TextChunk(
+            chunk_id="chunk_001", chunk_index=1, total_chunks=2, page_start=1, page_end=1,
+            section_path=["S1"], text="Acme Corp. and Beta LLC agree. Cap A is $100,000.",
+            char_count=50, estimated_tokens=15, start_offset=0, end_offset=50, chunk_sha256="a",
+        )
+        c2 = TextChunk(
+            chunk_id="chunk_002", chunk_index=2, total_chunks=2, page_start=2, page_end=2,
+            section_path=["S2"], text="Gamma Inc. joins. Cap B is $500,000 for IP claims.",
+            char_count=50, estimated_tokens=15, start_offset=50, end_offset=100, chunk_sha256="b",
+        )
+        discards: dict[str, int] = {}
+        cands = _extract_chunk_candidates(
+            ChunkFieldExtraction(fields=[
+                FieldRecord(field_id="parties", status="found", value="Acme Corp.", quote="Acme Corp.", page=1),
+                FieldRecord(field_id="cap_on_liability", status="found", value="$100,000", quote="Cap A is $100,000.", page=1),
+                FieldRecord(field_id="governing_law", status="found", value="Delaware", quote="Delaware", page=1),
+            ]),
+            c1,
+            discards,
+        ) + _extract_chunk_candidates(
+            ChunkFieldExtraction(fields=[
+                FieldRecord(field_id="parties", status="found", value="Gamma Inc.", quote="Gamma Inc.", page=2),
+                FieldRecord(field_id="cap_on_liability", status="found", value="$500,000", quote="Cap B is $500,000 for IP claims.", page=2),
+                FieldRecord(field_id="governing_law", status="found", value="New York", quote="New York", page=2),
+            ]),
+            c2,
+            discards,
+        )
+        merged, _ = merge_field_results(
+            cands, all_pages_read=True, all_chunks_succeeded=True, discard_counts=discards
+        )
+        # Multi-span fields stay "found" and keep all spans
+        self.assertEqual(merged["parties"].status, "found")
+        self.assertEqual(len(merged["parties"].spans), 2)
+        self.assertEqual(merged["parties"].value, "Acme Corp.; Gamma Inc.")
+        self.assertEqual(merged["parties"].alternatives, [])
+
+        self.assertEqual(merged["cap_on_liability"].status, "found")
+        self.assertEqual(len(merged["cap_on_liability"].spans), 2)
+        self.assertEqual(merged["cap_on_liability"].alternatives, [])
+
+        # Single-value field raises "conflict"
+        self.assertEqual(merged["governing_law"].status, "conflict")
+        self.assertEqual(len(merged["governing_law"].alternatives), 2)
+
     # Scenario 20: Unsupported / hallucinated quote is flagged as unvalidated
     def test_20_unverifiable_finding_flagged(self) -> None:
         pdf = _make_pdf(["Section 1.1 Fees\nClient shall pay $50,000 annually on January 1."])

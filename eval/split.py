@@ -1,8 +1,9 @@
 """Deterministic train/val/test split builder for CUAD_v1.
 
-Generates and loads a frozen split stored in eval/splits.json containing only
-contract titles (no contract text). Test contracts are never inspected during
-schema selection, tuning, or prompt development.
+When `official_test_titles_path` is provided (defaulting to
+`data/CUAD_v1/official_test_titles.json` when present), `test` is locked to
+CUAD's official 102 test.json titles and `train` / `val` are partitioned from
+the remaining 408 contracts. Test contracts are never inspected.
 """
 
 from __future__ import annotations
@@ -17,11 +18,11 @@ from typing import Dict, List, Optional, Tuple
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CUAD_DIR = REPO_ROOT / "data" / "CUAD_v1"
 DEFAULT_CUAD_JSON = DEFAULT_CUAD_DIR / "CUAD_v1.json"
+DEFAULT_OFFICIAL_TEST_TITLES = DEFAULT_CUAD_DIR / "official_test_titles.json"
 DEFAULT_SPLITS_PATH = Path(__file__).resolve().parent / "splits.json"
 
 SPLIT_SEED = 42
-TRAIN_RATIO = 0.70
-VAL_RATIO = 0.15
+VAL_RATIO_OF_TOTAL = 0.15
 
 
 def _norm_stem(name: str) -> str:
@@ -55,17 +56,15 @@ def resolve_contract_paths(
 ) -> Tuple[Optional[Path], Optional[Path]]:
     """Resolve (pdf_path, txt_path) for a CUAD contract title."""
     key = _norm_stem(title)
-    pdf_path = pdf_index.get(key)
-    txt_path = txt_index.get(key)
-    return pdf_path, txt_path
+    return pdf_index.get(key), txt_index.get(key)
 
 
 def create_split(
     cuad_json_path: Path = DEFAULT_CUAD_JSON,
     splits_path: Path = DEFAULT_SPLITS_PATH,
     seed: int = SPLIT_SEED,
-    train_ratio: float = TRAIN_RATIO,
-    val_ratio: float = VAL_RATIO,
+    val_ratio: float = VAL_RATIO_OF_TOTAL,
+    official_test_titles_path: Optional[Path] = DEFAULT_OFFICIAL_TEST_TITLES,
     overwrite: bool = False,
 ) -> Dict[str, object]:
     """Create and persist a deterministic train/val/test split of CUAD titles."""
@@ -73,31 +72,45 @@ def create_split(
         return load_splits(splits_path)
 
     raw = json.loads(cuad_json_path.read_text(encoding="utf-8"))
-    titles = sorted({entry["title"] for entry in raw["data"]})
-    if not titles:
+    all_titles = sorted({entry["title"] for entry in raw["data"]})
+    if not all_titles:
         raise ValueError(f"No contract titles found in {cuad_json_path}")
 
+    n = len(all_titles)
     rng = random.Random(seed)
-    shuffled = list(titles)
-    rng.shuffle(shuffled)
+    test_source = "seeded_random"
 
-    n = len(shuffled)
-    n_train = int(round(n * train_ratio))
-    n_val = int(round(n * val_ratio))
-
-    train_titles = sorted(shuffled[:n_train])
-    val_titles = sorted(shuffled[n_train : n_train + n_val])
-    test_titles = sorted(shuffled[n_train + n_val :])
+    if official_test_titles_path and official_test_titles_path.is_file():
+        meta = json.loads(official_test_titles_path.read_text(encoding="utf-8"))
+        official_set = set(meta["titles"])
+        all_set = set(all_titles)
+        missing = sorted(official_set - all_set)
+        if missing:
+            raise ValueError(
+                f"Official test titles not found in {cuad_json_path}: {missing[:5]}"
+            )
+        test_titles = sorted(official_set)
+        remaining = sorted(all_set - official_set)
+        rng.shuffle(remaining)
+        n_val = int(round(n * val_ratio))
+        val_titles = sorted(remaining[:n_val])
+        train_titles = sorted(remaining[n_val:])
+        test_source = "TheAtticusProject/cuad data.zip test.json"
+    else:
+        shuffled = list(all_titles)
+        rng.shuffle(shuffled)
+        n_test = int(round(n * 0.15))
+        n_val = int(round(n * val_ratio))
+        n_train = n - n_val - n_test
+        train_titles = sorted(shuffled[:n_train])
+        val_titles = sorted(shuffled[n_train : n_train + n_val])
+        test_titles = sorted(shuffled[n_train + n_val :])
 
     payload: Dict[str, object] = {
-        "split_version": "1.0.0",
+        "split_version": "2.0.0",
         "dataset": "CUAD_v1",
         "seed": seed,
-        "ratios": {
-            "train": train_ratio,
-            "val": val_ratio,
-            "test": round(1.0 - train_ratio - val_ratio, 4),
-        },
+        "test_source": test_source,
         "counts": {
             "total": n,
             "train": len(train_titles),
@@ -121,6 +134,7 @@ def load_splits(splits_path: Path = DEFAULT_SPLITS_PATH) -> Dict[str, object]:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Create or inspect the frozen CUAD train/val/test split.")
     parser.add_argument("--cuad-json", type=Path, default=DEFAULT_CUAD_JSON)
+    parser.add_argument("--official-test-titles", type=Path, default=DEFAULT_OFFICIAL_TEST_TITLES)
     parser.add_argument("--output", type=Path, default=DEFAULT_SPLITS_PATH)
     parser.add_argument("--seed", type=int, default=SPLIT_SEED)
     parser.add_argument("--overwrite", action="store_true")
@@ -130,9 +144,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         cuad_json_path=args.cuad_json,
         splits_path=args.output,
         seed=args.seed,
+        official_test_titles_path=args.official_test_titles,
         overwrite=args.overwrite,
     )
-    print(f"Split saved to {args.output}: {splits['counts']}")
+    print(f"Split saved to {args.output}: {splits['counts']} (test_source={splits['test_source']})")
     return 0
 
 

@@ -875,6 +875,7 @@ def _page_structured_data() -> None:
                 "Value": fr.value or "—",
                 "Page": fr.page if fr.page is not None else "—",
                 "Verified": "Yes" if fr.verified is True else ("No" if fr.verified is False else "—"),
+                "Spans": len(fr.spans) if fr.spans else (1 if fr.status in ("found", "conflict") else 0),
                 "Conflicts": len(fr.alternatives) if fr.status == "conflict" else 0,
                 "Quote": (fr.quote or "—")[:180],
             }

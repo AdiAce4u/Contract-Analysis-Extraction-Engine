@@ -28,9 +28,12 @@ from eval.runner import load_jsonl_checkpoint, select_titles
 from eval.scorer import (
     match_span_pair,
     normalize_text,
+    parse_date_value,
     quote_is_grounded,
+    score_core_value,
     score_field_instance,
     score_run,
+    split_party_names,
     token_f1,
 )
 from eval.split import create_split
@@ -69,8 +72,8 @@ class TestSplitAndCheckpoint(unittest.TestCase):
             s2_path = tmp / "s2.json"
             cuad_path.write_text(json.dumps(fake_cuad), encoding="utf-8")
 
-            s1 = create_split(cuad_path, s1_path, seed=42)
-            s2 = create_split(cuad_path, s2_path, seed=42)
+            s1 = create_split(cuad_path, s1_path, seed=42, official_test_titles_path=None)
+            s2 = create_split(cuad_path, s2_path, seed=42, official_test_titles_path=None)
             self.assertEqual(s1["train"], s2["train"])
             self.assertEqual(s1["val"], s2["val"])
             self.assertEqual(s1["test"], s2["test"])
@@ -84,6 +87,15 @@ class TestSplitAndCheckpoint(unittest.TestCase):
             sample = select_titles("train", limit=5, sample_seed=7, splits_path=s1_path)
             self.assertEqual(len(sample), 5)
             self.assertTrue(set(sample).issubset(tr))
+
+            # Official test titles override
+            off_path = tmp / "official.json"
+            off_titles = [f"Doc_{i:03d}" for i in range(4)]
+            off_path.write_text(json.dumps({"titles": off_titles}), encoding="utf-8")
+            s3 = create_split(cuad_path, tmp / "s3.json", seed=42, official_test_titles_path=off_path)
+            self.assertEqual(s3["test"], sorted(off_titles))
+            self.assertFalse(set(s3["train"]) & set(off_titles))
+            self.assertFalse(set(s3["val"]) & set(off_titles))
 
     def test_checkpoint_loads_only_ok_records(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -188,6 +200,42 @@ class TestScorerMatchingRules(unittest.TestCase):
         )
         self.assertEqual(inst["numeric_conflicts"], 1)
         self.assertFalse(inst["doc_partial_hit"])
+
+
+    def test_core_value_scoring_master_clauses(self) -> None:
+        self.assertEqual(parse_date_value("5/8/14"), (2014, 5, 8))
+        self.assertEqual(parse_date_value("May 8, 2014"), (2014, 5, 8))
+        self.assertEqual(parse_date_value("8th day of May, 2014"), (2014, 5, 8))
+        self.assertEqual(parse_date_value("2014-05-08"), (2014, 5, 8))
+
+        d_ok = score_core_value(FIELDS_BY_ID["agreement_date"], "May 8, 2014", "5/8/14")
+        self.assertTrue(d_ok["applicable"])
+        self.assertTrue(d_ok["exact"])
+        self.assertEqual(d_ok["f1"], 1.0)
+
+        d_bad = score_core_value(FIELDS_BY_ID["agreement_date"], "May 9, 2014", "5/8/14")
+        self.assertTrue(d_bad["applicable"])
+        self.assertFalse(d_bad["exact"])
+        self.assertEqual(d_bad["f1"], 0.0)
+
+        g_ok = score_core_value(FIELDS_BY_ID["governing_law"], "laws of the State of Nevada", "Nevada")
+        self.assertTrue(g_ok["exact"])
+        g_bad = score_core_value(FIELDS_BY_ID["governing_law"], "Delaware", "Nevada")
+        self.assertFalse(g_bad["exact"])
+        self.assertEqual(g_bad["f1"], 0.0)
+
+        p_names = split_party_names('Acme Corp. ("Company"); Beta LLC ("Vendor")')
+        self.assertEqual(p_names, ["acme corp", "beta llc"])
+        p_ok = score_core_value(
+            FIELDS_BY_ID["parties"],
+            "Acme Corp; Beta LLC",
+            'Acme Corp. ("Company"); Beta LLC ("Vendor")',
+        )
+        self.assertTrue(p_ok["exact"])
+        self.assertEqual(p_ok["f1"], 1.0)
+
+        p_na = score_core_value(FIELDS_BY_ID["effective_date"], "May 8, 2014", "")
+        self.assertFalse(p_na["applicable"])
 
 
 class TestBaselineExtractor(unittest.TestCase):

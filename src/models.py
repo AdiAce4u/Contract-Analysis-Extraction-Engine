@@ -227,6 +227,7 @@ class MergedFieldResult(BaseModel):
     page: Optional[int] = None
     section: Optional[str] = None
     chunk_ids: List[str] = Field(default_factory=list)
+    spans: List[FieldRecord] = Field(default_factory=list)
     alternatives: List[FieldRecord] = Field(default_factory=list)
     verified: Optional[bool] = None
     validation_note: Optional[str] = None
