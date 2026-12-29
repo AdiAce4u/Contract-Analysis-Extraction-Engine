@@ -35,6 +35,7 @@ from src.ingestion.structure_detector import (
 from src.llm.client import (
     AuthError,
     ContextLengthError,
+    DailyLimitError,
     UNTRUSTED_CONTRACT_SYSTEM_INSTRUCTION,
     _make_strict_json_schema,
     count_tokens_optional,
@@ -63,7 +64,11 @@ from src.pipeline.chunker import (
     estimate_tokens,
     retrieve_relevant_definitions,
 )
-from src.pipeline.validator import build_coverage_report
+from src.pipeline.validator import (
+    build_coverage_report,
+    check_value_supported_by_quote,
+    evaluate_field_review,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -700,9 +705,6 @@ def run_analysis_pipeline(
     discard_counts: Dict[str, int] = {}
 
     if not norm_doc.full_text.strip():
-        failed_fields = {
-            fid: MergedFieldResult(field_id=fid, status="failed") for fid in ALL_FIELD_IDS
-        }
         coverage = build_coverage_report(
             doc=norm_doc,
             chunks=[],
@@ -711,6 +713,28 @@ def run_analysis_pipeline(
             findings=[],
             validation_enabled=use_validation,
         )
+        failed_fields = {
+            fid: MergedFieldResult(
+                field_id=fid,
+                status="failed",
+                review_status="failed",
+                confidence_band="low",
+                review_reasons=["field_failed", "incomplete_coverage"],
+            )
+            for fid in ALL_FIELD_IDS
+        }
+        is_fully_scanned = (
+            precomputed_doc is None
+            and any(p.extraction_method in ("ocr_unavailable", "ocr_disabled") or (p.extraction_method or "").startswith("ocr_failed") for p in norm_doc.pages)
+        )
+        if is_fully_scanned:
+            unread_str = ", ".join(map(str, coverage.unread_pages)) or "all"
+            err_msg = (
+                f"PDF is fully scanned (no usable digital text layer) and OCR is unavailable. "
+                f"Unread page(s): {unread_str}. Run OCR on this PDF before uploading."
+            )
+        else:
+            err_msg = "No text could be extracted from the PDF (it may be blank or scanned without OCR)."
         return PipelineResult(
             status="FAILED",
             mode="single_pass",
@@ -723,9 +747,14 @@ def run_analysis_pipeline(
             is_complete=False,
             provider=pcfg.provider,
             requested_model=model_id,
+            prompt_version=config.PROMPT_VERSION,
+            schema_version=config.SCHEMA_VERSION,
+            parser_version=config.PARSER_VERSION,
+            chunker_version=config.CHUNKER_VERSION,
+            unread_pages=list(coverage.unread_pages),
             cache_hits=cache_hits,
             warnings=warnings,
-            error_summary="No text could be extracted from the PDF (it may be blank or scanned without OCR).",
+            error_summary=err_msg,
         )
 
     preamble_context = build_preamble_context(norm_doc, sections)
@@ -759,8 +788,9 @@ def run_analysis_pipeline(
     total_chunks = len(chunks)
 
     # Single pass over ALL chunks (including 1-chunk short contracts) with chunk-level caching
-    def _process_chunk(chunk: TextChunk) -> Tuple[TextChunk, List[_FieldCandidate], Dict[str, int], str, int, bool]:
+    def _process_chunk(chunk: TextChunk) -> Tuple[TextChunk, List[_FieldCandidate], Dict[str, int], str, int, bool, Dict[str, int]]:
         local_discards: Dict[str, int] = {}
+        zero_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
         ck = build_cache_key(
             level="chunk",
             file_sha256=doc_profile_sha,
@@ -780,10 +810,12 @@ def run_analysis_pipeline(
                     cached_chunk.get("model_version", "cached"),
                     0,
                     True,
+                    zero_usage,
                 )
 
         defs_ctx = retrieve_relevant_definitions(chunk.text, definitions_sections)
         prompt = _build_field_chunk_prompt(chunk, preamble_context, defs_ctx)
+        tok_usage = dict(zero_usage)
 
         try:
             res = generate_structured(
@@ -796,6 +828,9 @@ def run_analysis_pipeline(
             raw_obj = res.data
             rep_model = res.model_version
             used_retries = res.retries_used
+            tok_usage["input_tokens"] += int(res.actual_input_tokens or 0)
+            tok_usage["output_tokens"] += int(res.actual_output_tokens or 0)
+            tok_usage["total_tokens"] += int(res.actual_total_tokens or 0)
         except ContextLengthError:
             mid = len(chunk.text) // 2
             split_at = chunk.text.rfind("\n", 0, mid)
@@ -841,6 +876,9 @@ def run_analysis_pipeline(
                     sub_raw = sub_res.data
                     rep_model = sub_res.model_version
                     used_retries += sub_res.retries_used
+                    tok_usage["input_tokens"] += int(sub_res.actual_input_tokens or 0)
+                    tok_usage["output_tokens"] += int(sub_res.actual_output_tokens or 0)
+                    tok_usage["total_tokens"] += int(sub_res.actual_total_tokens or 0)
                     if config.ENABLE_CHUNK_CACHE:
                         pipe_cache.set(
                             sub_ck,
@@ -862,12 +900,16 @@ def run_analysis_pipeline(
                 payload={"model_version": rep_model, "field_extraction": raw_obj.model_dump()},
             )
         cands = _extract_chunk_candidates(raw_obj, chunk, local_discards)
-        return chunk, cands, local_discards, rep_model, used_retries, False
+        return chunk, cands, local_discards, rep_model, used_retries, False, tok_usage
 
     all_candidates: List[_FieldCandidate] = []
     successful_chunks = 0
     failed_chunks: List[int] = []
     failed_chunk_errors: List[str] = []
+    actual_in_tok = 0
+    actual_out_tok = 0
+    actual_tot_tok = 0
+    stopped_reason: Optional[str] = None
 
     def _merge_discard_counts(local: Dict[str, int]) -> None:
         for k, v in local.items():
@@ -881,16 +923,31 @@ def run_analysis_pipeline(
                 0.15 + 0.65 * (done_idx / max(1, total_chunks)),
             )
             try:
-                _, ch_cands, ch_disc, rep_model, ch_retries, was_cached = _process_chunk(chunk)
+                _, ch_cands, ch_disc, rep_model, ch_retries, was_cached, tok_u = _process_chunk(chunk)
                 all_candidates.extend(ch_cands)
                 _merge_discard_counts(ch_disc)
                 reported_models.append(rep_model)
                 retry_count += ch_retries
+                actual_in_tok += tok_u["input_tokens"]
+                actual_out_tok += tok_u["output_tokens"]
+                actual_tot_tok += tok_u["total_tokens"]
                 if was_cached:
                     cache_hits += 1
                 successful_chunks += 1
             except AuthError:
                 raise
+            except DailyLimitError as e:
+                stopped_reason = "daily_limit"
+                remaining = [c.chunk_index for c in chunks[done_idx - 1 :]]
+                failed_chunks.extend(remaining)
+                msg = (
+                    f"Daily provider limit reached at chunk {chunk.chunk_index}/{total_chunks}. "
+                    f"Progress saved ({successful_chunks} chunk(s) cached); rerun after quota resets to resume."
+                )
+                failed_chunk_errors.append(msg)
+                warnings.append(msg)
+                logger.warning("Daily limit stop: %s", e)
+                break
             except Exception as e:
                 failed_chunks.append(chunk.chunk_index)
                 failed_chunk_errors.append(f"Chunk {chunk.chunk_index}: {e}")
@@ -908,16 +965,29 @@ def run_analysis_pipeline(
                     0.15 + 0.65 * (completed / max(1, total_chunks)),
                 )
                 try:
-                    _, ch_cands, ch_disc, rep_model, ch_retries, was_cached = fut.result()
+                    _, ch_cands, ch_disc, rep_model, ch_retries, was_cached, tok_u = fut.result()
                     all_candidates.extend(ch_cands)
                     _merge_discard_counts(ch_disc)
                     reported_models.append(rep_model)
                     retry_count += ch_retries
+                    actual_in_tok += tok_u["input_tokens"]
+                    actual_out_tok += tok_u["output_tokens"]
+                    actual_tot_tok += tok_u["total_tokens"]
                     if was_cached:
                         cache_hits += 1
                     successful_chunks += 1
                 except AuthError:
                     raise
+                except DailyLimitError as e:
+                    stopped_reason = "daily_limit"
+                    failed_chunks.append(ch.chunk_index)
+                    msg = f"Daily provider limit reached at chunk {ch.chunk_index}. Completed chunks are cached for resume."
+                    failed_chunk_errors.append(msg)
+                    warnings.append(msg)
+                    logger.warning("Daily limit stop: %s", e)
+                    for pending in futures:
+                        if not pending.done():
+                            pending.cancel()
                 except Exception as e:
                     failed_chunks.append(ch.chunk_index)
                     failed_chunk_errors.append(f"Chunk {ch.chunk_index}: {e}")
@@ -964,30 +1034,88 @@ def run_analysis_pipeline(
         validation_enabled=use_validation,
     )
 
-    # Propagate validator verdict onto MergedFieldResult (checking ALL spans)
-    if use_validation and coverage.finding_validations:
-        val_map = {v.finding_id: v for v in coverage.finding_validations}
-        for fid, res in field_results.items():
-            if res.status in ("found", "conflict"):
-                if len(res.spans) > 1:
-                    span_vs = [
-                        val_map[f"{fid}_s{i}"]
-                        for i in range(1, len(res.spans) + 1)
-                        if f"{fid}_s{i}" in val_map
-                    ]
-                    if span_vs:
-                        res.verified = all(v.verified for v in span_vs)
-                        unverified = sum(1 for v in span_vs if not v.verified)
-                        if unverified:
-                            label = "conflicting quote(s)" if res.status == "conflict" else "span quote(s)"
-                            res.validation_note = f"{unverified} {label} need review."
-                        else:
-                            res.validation_note = None
-                else:
-                    v = val_map.get(fid)
-                    if v:
-                        res.verified = v.verified
-                        res.validation_note = v.note
+    # Propagate validator verdict, offsets, value-support check, and deterministic review gate
+    full_coverage = all_pages_read and all_chunks_succeeded
+    val_map = {v.finding_id: v for v in coverage.finding_validations} if (use_validation and coverage.finding_validations) else {}
+    for fid, res in field_results.items():
+        spec = FIELDS_BY_ID[fid]
+        if res.status in ("found", "conflict"):
+            if len(res.spans) > 1:
+                span_vs = [
+                    val_map[f"{fid}_s{i}"]
+                    for i in range(1, len(res.spans) + 1)
+                    if f"{fid}_s{i}" in val_map
+                ]
+                if span_vs:
+                    res.verified = all(v.verified for v in span_vs)
+                    res.quote_match_method = span_vs[0].match_method if res.verified else next(
+                        (v.match_method for v in span_vs if not v.verified), span_vs[0].match_method
+                    )
+                    res.quote_char_start = span_vs[0].char_start
+                    res.quote_char_end = span_vs[0].char_end
+                    if span_vs[0].matched_page is not None:
+                        res.page = span_vs[0].matched_page
+                    unverified = sum(1 for v in span_vs if not v.verified)
+                    if unverified:
+                        label = "conflicting quote(s)" if res.status == "conflict" else "span quote(s)"
+                        res.validation_note = f"{unverified} {label} need review."
+                    else:
+                        res.validation_note = None
+
+                # Check every individual span supports its own value
+                all_sup = True
+                any_derived = False
+                first_reason: Optional[str] = None
+                for sp in res.spans:
+                    sup, drv, rsn = check_value_supported_by_quote(
+                        fid, spec.field_type, sp.value, sp.quote
+                    )
+                    if not sup:
+                        all_sup = False
+                        first_reason = first_reason or rsn
+                    if drv:
+                        any_derived = True
+                res.value_supported = all_sup
+                res.is_derived_value = any_derived
+                sup_reason = first_reason
+            else:
+                v = val_map.get(fid)
+                if v:
+                    res.verified = v.verified
+                    res.quote_match_method = v.match_method
+                    res.quote_char_start = v.char_start
+                    res.quote_char_end = v.char_end
+                    if v.matched_page is not None:
+                        res.page = v.matched_page
+                    res.validation_note = v.note
+                sup, drv, sup_reason = check_value_supported_by_quote(
+                    fid, spec.field_type, res.value, res.quote
+                )
+                res.value_supported = sup
+                res.is_derived_value = drv
+
+            rev_status, band, reasons = evaluate_field_review(
+                status=res.status,
+                quote_match_method=res.quote_match_method,
+                value_supported=res.value_supported,
+                is_derived_value=res.is_derived_value,
+                full_coverage=full_coverage,
+                support_reason=sup_reason,
+            )
+            res.review_status = rev_status
+            res.confidence_band = band
+            res.review_reasons = reasons
+        else:
+            rev_status, band, reasons = evaluate_field_review(
+                status=res.status,
+                quote_match_method=None,
+                value_supported=None,
+                is_derived_value=False,
+                full_coverage=full_coverage,
+            )
+            res.review_status = rev_status
+            res.confidence_band = band
+            res.review_reasons = reasons
 
     total_discarded = sum(discard_counts.values())
     coverage.discarded_findings = total_discarded
@@ -1003,7 +1131,7 @@ def run_analysis_pipeline(
     if successful_chunks == 0:
         status: PipelineStatus = "FAILED"
         is_complete = False
-    elif not all_pages_read or not all_chunks_succeeded:
+    elif not all_pages_read or not all_chunks_succeeded or stopped_reason is not None:
         status = "PARTIALLY_COMPLETED"
         is_complete = False
     else:
@@ -1028,6 +1156,15 @@ def run_analysis_pipeline(
         provider=pcfg.provider,
         requested_model=model_id,
         reported_models=list(dict.fromkeys(m for m in reported_models if m)),
+        prompt_version=config.PROMPT_VERSION,
+        schema_version=config.SCHEMA_VERSION,
+        parser_version=config.PARSER_VERSION,
+        chunker_version=config.CHUNKER_VERSION,
+        actual_input_tokens=actual_in_tok,
+        actual_output_tokens=actual_out_tok,
+        actual_total_tokens=actual_tot_tok,
+        unread_pages=list(coverage.unread_pages),
+        stopped_reason=stopped_reason,
         cache_hits=cache_hits,
         retry_count=retry_count,
         warnings=warnings,

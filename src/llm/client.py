@@ -54,6 +54,12 @@ class ContextLengthError(LLMError):
     retryable = False
 
 
+class DailyLimitError(LLMError):
+    """Provider daily token/request quota exhausted — stop, save progress, resume later."""
+
+    retryable = False
+
+
 class RateLimitError(LLMError):
     """HTTP 429 or quota throttle — retry with backoff / Retry-After."""
 
@@ -90,7 +96,7 @@ class SchemaValidationError(LLMError):
 
 @dataclass(frozen=True)
 class LLMResult(Generic[T]):
-    """Structured LLM response paired with reported model metadata, retries, and warnings."""
+    """Structured LLM response paired with reported model metadata, retries, tokens, and warnings."""
 
     data: T
     provider: str
@@ -99,6 +105,9 @@ class LLMResult(Generic[T]):
     truncation_warnings: List[str] = field(default_factory=list)
     retries_used: int = 0
     estimated_input_tokens: int = 0
+    actual_input_tokens: Optional[int] = None
+    actual_output_tokens: Optional[int] = None
+    actual_total_tokens: Optional[int] = None
 
 
 # --- Shared thread-safe TPM / RPM sliding-window rate limiter ---
@@ -303,6 +312,8 @@ def _classify_exception(exc: Exception) -> LLMError:
         return ContextLengthError(f"Context length exceeded: {msg}")
 
     if status_code == 429 or "rate limit" in lower or "quota" in lower or "resource_exhausted" in lower:
+        if _is_daily_limit_message(lower):
+            return DailyLimitError(f"Daily provider quota exhausted: {msg}")
         return RateLimitError(f"Rate limit hit: {msg}")
 
     if isinstance(exc, requests.Timeout) or "timeout" in lower or "timed out" in lower:
@@ -337,13 +348,33 @@ def _validate_json_response(raw_text: Optional[str], response_schema: Type[T], p
         ) from e
 
 
+def _is_daily_limit_message(lower_msg: str) -> bool:
+    """Return True when a 429/quota error indicates daily quota exhaustion (non-retryable)."""
+    return any(
+        tok in lower_msg
+        for tok in (
+            "per day",
+            "perday",
+            "per_day",
+            "daily limit",
+            "daily quota",
+            "tokens per day",
+            "requests per day",
+            "(tpd)",
+            "(rpd)",
+            "tpd",
+            "rpd",
+        )
+    )
+
+
 def _call_gemini(
     prompt: str,
     response_schema: Type[T],
     api_key: str,
     model_id: str,
     system_instruction: str,
-) -> Tuple[T, str]:
+) -> Tuple[T, str, Dict[str, Optional[int]]]:
     pcfg = config.get_provider_config(config.PROVIDER_GEMINI)
     client = get_gemini_client(api_key)
     try:
@@ -362,10 +393,17 @@ def _call_gemini(
         raise _classify_exception(exc) from exc
 
     reported_version = getattr(response, "model_version", None) or "unknown"
+    usage_meta = getattr(response, "usage_metadata", None)
+    usage: Dict[str, Optional[int]] = {
+        "input_tokens": getattr(usage_meta, "prompt_token_count", None) if usage_meta else None,
+        "output_tokens": getattr(usage_meta, "candidates_token_count", None) if usage_meta else None,
+        "total_tokens": getattr(usage_meta, "total_token_count", None) if usage_meta else None,
+    }
     logger.info(
-        "Gemini response received: requested_model=%s, reported_model_version=%s",
+        "Gemini response received: requested_model=%s, reported_model_version=%s, tokens=%s",
         model_id,
         reported_version,
+        usage,
     )
     candidates = getattr(response, "candidates", None) or []
     if candidates:
@@ -376,7 +414,7 @@ def _call_gemini(
                 f"for {response_schema.__name__} (finish_reason={finish_reason})."
             )
     parsed = _validate_json_response(response.text, response_schema, "Gemini")
-    return parsed, reported_version
+    return parsed, reported_version, usage
 
 
 def _call_groq(
@@ -385,7 +423,7 @@ def _call_groq(
     api_key: str,
     model_id: str,
     system_instruction: str,
-) -> Tuple[T, str]:
+) -> Tuple[T, str, Dict[str, Optional[int]]]:
     cleaned_key = (api_key or "").strip()
     if not cleaned_key:
         raise ValueError("A Groq API key is required.")
@@ -433,6 +471,10 @@ def _call_groq(
         if response.status_code in (401, 403):
             raise AuthError(f"Groq API authentication failed (HTTP {response.status_code}): {detail}")
         if response.status_code == 429:
+            if _is_daily_limit_message(detail.lower()):
+                raise DailyLimitError(
+                    f"Groq API daily limit exhausted (HTTP 429): {detail}"
+                )
             retry_after = _parse_retry_after(response.headers)
             raise RateLimitError(
                 f"Groq API rate limit (HTTP 429): {detail}",
@@ -474,10 +516,17 @@ def _call_groq(
         raise InvalidJSONError(f"Groq returned non-JSON HTTP body: {exc}") from exc
 
     reported_version = body.get("model") or "unknown"
+    raw_usage = body.get("usage") or {}
+    usage: Dict[str, Optional[int]] = {
+        "input_tokens": raw_usage.get("prompt_tokens"),
+        "output_tokens": raw_usage.get("completion_tokens"),
+        "total_tokens": raw_usage.get("total_tokens"),
+    }
     logger.info(
-        "Groq response received: requested_model=%s, reported_model_version=%s",
+        "Groq response received: requested_model=%s, reported_model_version=%s, tokens=%s",
         model_id,
         reported_version,
+        usage,
     )
 
     choices = body.get("choices") or []
@@ -489,7 +538,7 @@ def _call_groq(
             f"for {response_schema.__name__}. Split input into smaller batches or increase max_output_tokens."
         )
     parsed = _validate_json_response(content, response_schema, "Groq")
-    return parsed, reported_version
+    return parsed, reported_version, usage
 
 
 def generate_structured(
@@ -534,13 +583,19 @@ def generate_structured(
         limiter.acquire(estimated_tokens=est_total_tokens)
         try:
             if normalized_provider == config.PROVIDER_GEMINI:
-                parsed, reported_version = _call_gemini(
+                raw_ret = _call_gemini(
                     attempt_prompt, response_schema, api_key, model_id, system_instruction
                 )
             else:
-                parsed, reported_version = _call_groq(
+                raw_ret = _call_groq(
                     attempt_prompt, response_schema, api_key, model_id, system_instruction
                 )
+            # Support existing 2-tuple unit-test mocks seamlessly alongside 3-tuple production returns
+            if len(raw_ret) == 3:
+                parsed, reported_version, usage = raw_ret
+            else:
+                parsed, reported_version = raw_ret
+                usage = {}
             return LLMResult(
                 data=parsed,
                 provider=normalized_provider,
@@ -549,6 +604,9 @@ def generate_structured(
                 truncation_warnings=list(truncation_warnings or []),
                 retries_used=attempt,
                 estimated_input_tokens=est_input_tokens,
+                actual_input_tokens=usage.get("input_tokens"),
+                actual_output_tokens=usage.get("output_tokens"),
+                actual_total_tokens=usage.get("total_tokens"),
             )
         except ValueError:
             raise

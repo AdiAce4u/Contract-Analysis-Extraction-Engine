@@ -220,6 +220,10 @@ with st.sidebar:
     _cur_pcfg = config.get_provider_config(_cur_provider)
     conc_key = f"max_conc_{_cur_provider}"
     st.session_state.setdefault(conc_key, _cur_pcfg.max_concurrency)
+    st.caption(
+        "Single-user local mode using backend `.env` keys. "
+        "If hosted for others, each user needs their own API key."
+    )
     with st.expander("Pipeline Options", expanded=False):
         st.caption("Single-pass 15-field extraction with deterministic code merge (no LLM reduce).")
         st.checkbox(
@@ -755,8 +759,8 @@ def _page_extraction_studio() -> None:
                 f"Grounded: {cov.validated_findings}/{cov.total_findings} · "
                 f"Discarded: {result.discarded_findings}"
             )
-            if cov.ocr_unavailable_pages:
-                st.warning(f"OCR unavailable on page(s): {cov.ocr_unavailable_pages}")
+            if cov.unread_pages:
+                st.warning(f"Unread page(s) requiring OCR/review: {cov.unread_pages}")
             if cov.unvalidated_findings:
                 st.warning(f"{cov.unvalidated_findings} finding(s) could not be grounded in source text.")
 
@@ -872,9 +876,13 @@ def _page_structured_data() -> None:
             {
                 "Field": fr.field_id,
                 "Status": fr.status,
+                "Review": fr.review_status,
+                "Band": fr.confidence_band,
                 "Value": fr.value or "—",
                 "Page": fr.page if fr.page is not None else "—",
-                "Verified": "Yes" if fr.verified is True else ("No" if fr.verified is False else "—"),
+                "Match": fr.quote_match_method or "—",
+                "Offsets": f"{fr.quote_char_start}-{fr.quote_char_end}" if fr.quote_char_start is not None else "—",
+                "Reasons": ", ".join(fr.review_reasons) if fr.review_reasons else "—",
                 "Spans": len(fr.spans) if fr.spans else (1 if fr.status in ("found", "conflict") else 0),
                 "Conflicts": len(fr.alternatives) if fr.status == "conflict" else 0,
                 "Quote": (fr.quote or "—")[:180],
@@ -949,6 +957,22 @@ def _page_structured_data() -> None:
     export_payload = {
         "document": entry["name"],
         "sha256": sha,
+        "versions": {
+            "provider": result.provider,
+            "requested_model": result.requested_model,
+            "reported_models": result.reported_models,
+            "prompt_version": result.prompt_version,
+            "schema_version": result.schema_version,
+            "parser_version": result.parser_version,
+            "chunker_version": result.chunker_version,
+        },
+        "token_usage": {
+            "input_tokens": result.actual_input_tokens,
+            "output_tokens": result.actual_output_tokens,
+            "total_tokens": result.actual_total_tokens,
+        },
+        "unread_pages": result.unread_pages,
+        "stopped_reason": result.stopped_reason,
         "ingestion_profile": profile.model_dump(),
         "coverage": result.coverage.model_dump(),
         "discarded_findings": result.discarded_findings,

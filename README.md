@@ -80,6 +80,8 @@ graph TD
 
 ### Usage
 
+> **Deployment scope:** This application is **single-user and intended for local use** with backend `.env` API keys (`GEMINI_API_KEY` / `GROQ_API_KEY`). If you host it for multiple users, each user must provide their own API key.
+
 1.  **Launch the Streamlit application:**
     ```bash
     streamlit run app.py

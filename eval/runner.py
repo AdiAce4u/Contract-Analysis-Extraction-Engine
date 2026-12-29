@@ -205,6 +205,7 @@ def _run_pipeline_doc_instrumented(
         predictions: Dict[str, List[str]] = {}
         pred_values: Dict[str, str] = {}
         spans_detail: Dict[str, List[Dict[str, object]]] = {}
+        field_review: Dict[str, Dict[str, object]] = {}
         conflict_fields: List[str] = []
         failed_fields: List[str] = []
 
@@ -214,6 +215,17 @@ def _run_pipeline_doc_instrumented(
                 predictions[spec.id] = []
                 spans_detail[spec.id] = []
                 continue
+            field_review[spec.id] = {
+                "status": fr.status,
+                "review_status": fr.review_status,
+                "confidence_band": fr.confidence_band,
+                "review_reasons": list(fr.review_reasons),
+                "quote_match_method": fr.quote_match_method,
+                "quote_char_start": fr.quote_char_start,
+                "quote_char_end": fr.quote_char_end,
+                "value_supported": fr.value_supported,
+                "is_derived_value": fr.is_derived_value,
+            }
             if fr.status == "conflict":
                 conflict_fields.append(spec.id)
             elif fr.status == "failed":
@@ -255,9 +267,19 @@ def _run_pipeline_doc_instrumented(
             "predictions": predictions,
             "pred_values": pred_values,
             "spans_detail": spans_detail,
+            "field_review": field_review,
             "provider": res.provider,
             "requested_model": res.requested_model,
             "model_version": ",".join(res.reported_models) or "unknown",
+            "prompt_version": res.prompt_version,
+            "schema_version": res.schema_version,
+            "parser_version": res.parser_version,
+            "chunker_version": res.chunker_version,
+            "actual_input_tokens": res.actual_input_tokens,
+            "actual_output_tokens": res.actual_output_tokens,
+            "actual_total_tokens": res.actual_total_tokens,
+            "unread_pages": list(res.unread_pages),
+            "stopped_reason": res.stopped_reason,
             "char_count": len(contract_text),
             "split_count": res.total_chunks,
             "successful_chunks": res.successful_chunks,
@@ -426,6 +448,11 @@ def run_eval(
         "core_answer_docs_matched": len(core_answers),
         "fields_count": len(FIELDS),
         "matching_rules_version": "1.2.0",
+        "auto_accept_rules_version": "1.0.0",
+        "prompt_version": config.PROMPT_VERSION,
+        "schema_version": config.SCHEMA_VERSION,
+        "parser_version": config.PARSER_VERSION,
+        "chunker_version": config.CHUNKER_VERSION,
     }
 
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

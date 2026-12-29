@@ -8,6 +8,9 @@ ReconciliationStatus = Literal["CONFIRMED", "MERGED", "CONFLICTING", "UNRESOLVED
 PipelineStatus = Literal["COMPLETED", "PARTIALLY_COMPLETED", "FAILED"]
 FieldStatus = Literal["found", "not_found", "conflict", "failed"]
 RawFieldStatus = Literal["found", "not_found"]
+ReviewStatus = Literal["auto_accepted", "needs_review", "failed"]
+ConfidenceBand = Literal["high", "medium", "low"]
+QuoteMatchMethod = Literal["exact", "normalized", "fuzzy", "missing_quote", "not_found"]
 TrackedFieldId = Literal[
     "parties",
     "agreement_date",
@@ -232,6 +235,15 @@ class MergedFieldResult(BaseModel):
     alternatives: List[FieldRecord] = Field(default_factory=list)
     verified: Optional[bool] = None
     validation_note: Optional[str] = None
+    # Phase 3 deterministic verification, value-support & review metadata
+    quote_match_method: Optional[QuoteMatchMethod] = None
+    quote_char_start: Optional[int] = None
+    quote_char_end: Optional[int] = None
+    value_supported: Optional[bool] = None
+    is_derived_value: bool = False
+    review_status: ReviewStatus = "needs_review"
+    confidence_band: ConfidenceBand = "low"
+    review_reasons: List[str] = Field(default_factory=list)
 
 
 # --- Atomic map findings ---
@@ -427,9 +439,11 @@ class FindingValidation(BaseModel):
 
     finding_id: str
     verified: bool
-    match_method: Literal["exact", "normalized", "fuzzy", "missing_quote", "not_found"]
+    match_method: QuoteMatchMethod
     match_score: float = Field(ge=0.0, le=1.0)
     matched_page: Optional[int] = None
+    char_start: Optional[int] = None
+    char_end: Optional[int] = None
     note: Optional[str] = None
 
 
@@ -440,6 +454,7 @@ class CoverageReport(BaseModel):
     extracted_pages: int = 0
     failed_pages: List[int] = Field(default_factory=list)
     ocr_unavailable_pages: List[int] = Field(default_factory=list)
+    unread_pages: List[int] = Field(default_factory=list)
     total_chunks: int = 0
     successful_chunks: int = 0
     failed_chunks: List[int] = Field(default_factory=list)
@@ -483,6 +498,15 @@ class PipelineResult(BaseModel):
     provider: str = ""
     requested_model: str = ""
     reported_models: List[str] = Field(default_factory=list)
+    prompt_version: str = ""
+    schema_version: str = ""
+    parser_version: str = ""
+    chunker_version: str = ""
+    actual_input_tokens: int = 0
+    actual_output_tokens: int = 0
+    actual_total_tokens: int = 0
+    unread_pages: List[int] = Field(default_factory=list)
+    stopped_reason: Optional[str] = None
     cache_hits: int = 0
     retry_count: int = 0
     warnings: List[str] = Field(default_factory=list)
@@ -504,6 +528,10 @@ class ComparisonPipelineResult(BaseModel):
     provider: str = ""
     requested_model: str = ""
     reported_models: List[str] = Field(default_factory=list)
+    prompt_version: str = ""
+    schema_version: str = ""
+    parser_version: str = ""
+    chunker_version: str = ""
     cache_hits: int = 0
     retry_count: int = 0
     is_complete: bool = False

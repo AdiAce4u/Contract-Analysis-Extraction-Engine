@@ -1,0 +1,46 @@
+{
+  "source": "eval/results/compare_v4_pipeline_12k_prompt31_gemini_train_20.jsonl",
+  "docs": 20,
+  "groups": {
+    "core": {
+      "total_fields": 100,
+      "auto_accepted": 71,
+      "auto_accepted_share": 0.71,
+      "auto_scorable": 69,
+      "auto_correct": 57,
+      "auto_errors": 12,
+      "auto_unscorable": 2,
+      "auto_accept_error_rate": 0.1739,
+      "auto_strict_hits": 0,
+      "needs_review": 29,
+      "failed": 0,
+      "review_reasons": {
+        "field_not_found": 15,
+        "indirect_date_reference": 5,
+        "conflict_across_chunks": 4,
+        "value_not_supported_by_quote": 3,
+        "derived_calculated_date": 1,
+        "fuzzy_quote_match": 1
+      }
+    },
+    "clause": {
+      "total_fields": 200,
+      "auto_accepted": 77,
+      "auto_accepted_share": 0.385,
+      "auto_scorable": 77,
+      "auto_correct": 59,
+      "auto_errors": 18,
+      "auto_unscorable": 0,
+      "auto_accept_error_rate": 0.2338,
+      "auto_strict_hits": 52,
+      "needs_review": 123,
+      "failed": 0,
+      "review_reasons": {
+        "field_not_found": 112,
+        "value_not_supported_by_quote": 6,
+        "quote_not_found": 3,
+        "fuzzy_quote_match": 2
+      }
+    }
+  }
+}

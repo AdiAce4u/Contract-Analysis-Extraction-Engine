@@ -526,14 +526,34 @@ def _profile_page(page: pymupdf.Page, page_number: int) -> PageProfile:
 
 def profile_pdf(file_bytes: bytes) -> DocumentProfile:
     """Profile a PDF document per page before text extraction or OCR routing."""
-    sha256 = compute_sha256(file_bytes)
+    if not file_bytes:
+        raise ValueError("PDF file is empty (0 bytes).")
+
     file_size = len(file_bytes)
+    if file_size > config.MAX_PDF_BYTES:
+        mb = file_size / (1024 * 1024)
+        limit_mb = config.MAX_PDF_BYTES / (1024 * 1024)
+        raise ValueError(
+            f"PDF is too large ({mb:.1f} MB). Maximum supported size is {limit_mb:.0f} MB."
+        )
+
+    sha256 = compute_sha256(file_bytes)
 
     try:
         with pymupdf.open(stream=file_bytes, filetype="pdf") as doc:
             is_encrypted = bool(doc.is_encrypted)
             if is_encrypted:
-                raise ValueError("PDF is password-protected and cannot be profiled.")
+                raise ValueError(
+                    "PDF is encrypted or password-protected. Provide an unlocked copy."
+                )
+
+            if len(doc) == 0:
+                raise ValueError("PDF contains 0 pages and cannot be analyzed.")
+
+            if len(doc) > config.MAX_PDF_PAGES:
+                raise ValueError(
+                    f"PDF has {len(doc)} pages, exceeding the {config.MAX_PDF_PAGES}-page limit."
+                )
 
             pages = [
                 _profile_page(page, idx + 1)
@@ -544,7 +564,7 @@ def profile_pdf(file_bytes: bytes) -> DocumentProfile:
     except Exception as e:
         logger.error("Error profiling PDF (sha256=%s): %s", sha256[:12], e)
         raise ValueError(
-            "Failed to inspect PDF file. Ensure it is a valid, unencrypted PDF."
+            "PDF appears corrupt or invalid. Ensure it is a valid, unencrypted PDF document."
         ) from e
 
     kinds = {p.page_kind for p in pages if p.page_kind != "blank"}
