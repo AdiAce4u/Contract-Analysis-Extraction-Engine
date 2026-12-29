@@ -906,6 +906,32 @@ class ContractPipelineTests(unittest.TestCase):
         self.assertEqual(merged["governing_law"].status, "conflict")
         self.assertEqual(len(merged["governing_law"].alternatives), 2)
 
+    # Scenario 29: Gemini passes max_output_tokens and rejects MAX_TOKENS truncation
+    def test_29_gemini_max_output_tokens_and_truncation_check(self) -> None:
+        from types import SimpleNamespace
+        from src.llm.client import _call_gemini
+
+        captured: dict = {}
+        fake_resp = SimpleNamespace(
+            model_version="gemini-3.5-flash-lite",
+            candidates=[SimpleNamespace(finish_reason="FinishReason.MAX_TOKENS")],
+            text='{"fields": [',
+        )
+
+        class _FakeModels:
+            def generate_content(self, **kwargs):
+                captured.update(kwargs)
+                return fake_resp
+
+        fake_client = SimpleNamespace(models=_FakeModels())
+        with patch("src.llm.client.get_gemini_client", return_value=fake_client):
+            with self.assertRaises(ContextLengthError):
+                _call_gemini("prompt", ChunkFieldExtraction, "dummy", config.GEMINI_MODEL, "sys")
+        self.assertEqual(
+            captured["config"].max_output_tokens,
+            config.get_provider_config("gemini").max_output_tokens,
+        )
+
     # Scenario 20: Unsupported / hallucinated quote is flagged as unvalidated
     def test_20_unverifiable_finding_flagged(self) -> None:
         pdf = _make_pdf(["Section 1.1 Fees\nClient shall pay $50,000 annually on January 1."])

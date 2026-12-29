@@ -237,6 +237,15 @@ class TestScorerMatchingRules(unittest.TestCase):
         p_na = score_core_value(FIELDS_BY_ID["effective_date"], "May 8, 2014", "")
         self.assertFalse(p_na["applicable"])
 
+    def test_core_value_unparseable_gold_independent_of_pred(self) -> None:
+        # Regression: unparseable gold must be inapplicable whether prediction is empty or present
+        r_empty = score_core_value(FIELDS_BY_ID["agreement_date"], "", "2012")
+        r_present = score_core_value(FIELDS_BY_ID["agreement_date"], "May 8, 2012", "2012")
+        self.assertFalse(r_empty["applicable"])
+        self.assertFalse(r_present["applicable"])
+        self.assertEqual(r_empty["reason"], "unparseable_gold_date")
+        self.assertEqual(r_present["reason"], "unparseable_gold_date")
+
 
 class TestBaselineExtractor(unittest.TestCase):
     def test_split_plain_chunks_only_when_exceeding_limit(self) -> None:

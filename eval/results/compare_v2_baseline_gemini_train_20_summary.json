@@ -19,9 +19,9 @@
     "total_grounded_quotes": 253,
     "grounded_quote_rate": 0.9883,
     "numeric_conflict_count": 36,
-    "core_value_support": 82,
-    "core_value_exact_acc": 0.4756,
-    "core_value_mean_f1": 0.5909
+    "core_value_support": 80,
+    "core_value_exact_acc": 0.4875,
+    "core_value_mean_f1": 0.6057
   },
   "per_field": {
     "parties": {
@@ -72,9 +72,9 @@
       "grounded_quotes": 17,
       "grounded_quote_rate": 1.0,
       "numeric_conflicts": 0,
-      "value_support": 19,
-      "value_exact_acc": 0.6842,
-      "value_mean_f1": 0.6842
+      "value_support": 18,
+      "value_exact_acc": 0.7222,
+      "value_mean_f1": 0.7222
     },
     "effective_date": {
       "field_id": "effective_date",
@@ -124,9 +124,9 @@
       "grounded_quotes": 18,
       "grounded_quote_rate": 0.9474,
       "numeric_conflicts": 7,
-      "value_support": 11,
-      "value_exact_acc": 0.1818,
-      "value_mean_f1": 0.1818
+      "value_support": 10,
+      "value_exact_acc": 0.2,
+      "value_mean_f1": 0.2
     },
     "governing_law": {
       "field_id": "governing_law",
@@ -1282,10 +1282,10 @@
           "best_span_f1": 0.0,
           "numeric_conflicts": 0,
           "value_score": {
-            "applicable": true,
+            "applicable": false,
             "exact": false,
-            "f1": 0.0,
-            "reason": "missing_pred"
+            "f1": null,
+            "reason": "unparseable_gold_date"
           }
         },
         "effective_date": {
@@ -1326,10 +1326,10 @@
           "best_span_f1": 0.0,
           "numeric_conflicts": 0,
           "value_score": {
-            "applicable": true,
+            "applicable": false,
             "exact": false,
-            "f1": 0.0,
-            "reason": "missing_pred"
+            "f1": null,
+            "reason": "unparseable_gold_date"
           }
         },
         "governing_law": {
@@ -5940,6 +5940,6 @@
     "total_elapsed_seconds": 198.41,
     "core_answer_docs_matched": 20,
     "fields_count": 15,
-    "matching_rules_version": "1.1.0"
+    "matching_rules_version": "1.1.0-rescored"
   }
 }

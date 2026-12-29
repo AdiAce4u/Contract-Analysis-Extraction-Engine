@@ -344,6 +344,7 @@ def _call_gemini(
     model_id: str,
     system_instruction: str,
 ) -> Tuple[T, str]:
+    pcfg = config.get_provider_config(config.PROVIDER_GEMINI)
     client = get_gemini_client(api_key)
     try:
         response = client.models.generate_content(
@@ -354,6 +355,7 @@ def _call_gemini(
                 response_mime_type="application/json",
                 response_schema=response_schema,
                 temperature=0.0,
+                max_output_tokens=pcfg.max_output_tokens,
             ),
         )
     except Exception as exc:
@@ -365,6 +367,14 @@ def _call_gemini(
         model_id,
         reported_version,
     )
+    candidates = getattr(response, "candidates", None) or []
+    if candidates:
+        finish_reason = str(getattr(candidates[0], "finish_reason", "") or "")
+        if "MAX_TOKENS" in finish_reason.upper():
+            raise ContextLengthError(
+                f"Gemini output was truncated at max_output_tokens={pcfg.max_output_tokens} "
+                f"for {response_schema.__name__} (finish_reason={finish_reason})."
+            )
     parsed = _validate_json_response(response.text, response_schema, "Gemini")
     return parsed, reported_version
 

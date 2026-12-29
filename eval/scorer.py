@@ -401,13 +401,13 @@ def score_core_value(
         return {"applicable": False, "exact": False, "f1": None, "reason": "no_gold_answer"}
 
     pred_raw = (pred_value or "").strip()
-    if not pred_raw:
-        return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred"}
 
     if field_spec.field_type == "date":
         g_date = parse_date_value(gold_raw)
         if g_date is None:
             return {"applicable": False, "exact": False, "f1": None, "reason": "unparseable_gold_date"}
+        if not pred_raw:
+            return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred"}
         p_date = parse_date_value(pred_raw)
         if p_date is None:
             return {"applicable": True, "exact": False, "f1": 0.0, "reason": "unparseable_pred_date"}
@@ -423,6 +423,8 @@ def score_core_value(
         g_jur = extract_jurisdiction_tokens(gold_raw)
         if not g_jur:
             return {"applicable": False, "exact": False, "f1": None, "reason": "no_gold_jur_tokens"}
+        if not pred_raw:
+            return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred_jur"}
         p_jur = extract_jurisdiction_tokens(pred_raw)
         if not p_jur:
             return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred_jur"}
@@ -442,6 +444,8 @@ def score_core_value(
         g_parties = split_party_names(gold_raw)
         if not g_parties:
             return {"applicable": False, "exact": False, "f1": None, "reason": "no_gold_parties"}
+        if not pred_raw:
+            return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred_parties"}
         p_parties = split_party_names(pred_raw)
         if not p_parties:
             return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred_parties"}
