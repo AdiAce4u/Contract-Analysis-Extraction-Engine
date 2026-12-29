@@ -20,8 +20,8 @@
     "grounded_quote_rate": 0.8844,
     "numeric_conflict_count": 21,
     "core_value_support": 80,
-    "core_value_exact_acc": 0.6875,
-    "core_value_mean_f1": 0.7452
+    "core_value_exact_acc": 0.775,
+    "core_value_mean_f1": 0.8327
   },
   "per_field": {
     "parties": {
@@ -125,8 +125,8 @@
       "grounded_quote_rate": 0.9412,
       "numeric_conflicts": 6,
       "value_support": 10,
-      "value_exact_acc": 0.2,
-      "value_mean_f1": 0.2
+      "value_exact_acc": 0.9,
+      "value_mean_f1": 0.9
     },
     "governing_law": {
       "field_id": "governing_law",
@@ -1052,9 +1052,9 @@
           "numeric_conflicts": 1,
           "value_score": {
             "applicable": true,
-            "exact": false,
-            "f1": 0.0,
-            "reason": "unparseable_pred_date"
+            "exact": true,
+            "f1": 1.0,
+            "reason": "term_duration_exact"
           }
         },
         "governing_law": {
@@ -2702,9 +2702,9 @@
           "numeric_conflicts": 1,
           "value_score": {
             "applicable": true,
-            "exact": false,
-            "f1": 0.0,
-            "reason": "unparseable_pred_date"
+            "exact": true,
+            "f1": 1.0,
+            "reason": "term_duration_exact"
           }
         },
         "governing_law": {
@@ -3252,9 +3252,9 @@
           "numeric_conflicts": 0,
           "value_score": {
             "applicable": true,
-            "exact": false,
-            "f1": 0.0,
-            "reason": "unparseable_pred_date"
+            "exact": true,
+            "f1": 1.0,
+            "reason": "term_duration_exact"
           }
         },
         "governing_law": {
@@ -4077,9 +4077,9 @@
           "numeric_conflicts": 0,
           "value_score": {
             "applicable": true,
-            "exact": false,
-            "f1": 0.0,
-            "reason": "unparseable_pred_date"
+            "exact": true,
+            "f1": 1.0,
+            "reason": "term_duration_exact"
           }
         },
         "governing_law": {
@@ -4352,9 +4352,9 @@
           "numeric_conflicts": 1,
           "value_score": {
             "applicable": true,
-            "exact": false,
-            "f1": 0.0,
-            "reason": "unparseable_pred_date"
+            "exact": true,
+            "f1": 1.0,
+            "reason": "term_duration_exact"
           }
         },
         "governing_law": {
@@ -4627,9 +4627,9 @@
           "numeric_conflicts": 3,
           "value_score": {
             "applicable": true,
-            "exact": false,
-            "f1": 0.0,
-            "reason": "unparseable_pred_date"
+            "exact": true,
+            "f1": 1.0,
+            "reason": "term_duration_exact"
           }
         },
         "governing_law": {
@@ -4902,9 +4902,9 @@
           "numeric_conflicts": 0,
           "value_score": {
             "applicable": true,
-            "exact": false,
-            "f1": 0.0,
-            "reason": "unparseable_pred_date"
+            "exact": true,
+            "f1": 1.0,
+            "reason": "term_duration_exact"
           }
         },
         "governing_law": {
@@ -5940,6 +5940,6 @@
     "total_elapsed_seconds": 397.84,
     "core_answer_docs_matched": 20,
     "fields_count": 15,
-    "matching_rules_version": "1.1.0-rescored"
+    "matching_rules_version": "1.2.0-rescored"
   }
 }

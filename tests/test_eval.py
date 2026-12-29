@@ -26,6 +26,7 @@ from eval.baseline import (
 )
 from eval.runner import load_jsonl_checkpoint, select_titles
 from eval.scorer import (
+    extract_durations,
     match_span_pair,
     normalize_text,
     parse_date_value,
@@ -102,13 +103,16 @@ class TestSplitAndCheckpoint(unittest.TestCase):
             ckpt = Path(tmpdir) / "run.jsonl"
             ckpt.write_text(
                 "\n".join([
-                    json.dumps({"title": "A", "status": "ok", "predictions": {}}),
-                    json.dumps({"title": "B", "status": "error", "error": "boom"}),
+                    json.dumps({"title": "A", "status": "ok", "pipeline_status": "COMPLETED", "predictions": {}}),
+                    json.dumps({"title": "B", "status": "error", "pipeline_status": "FAILED", "error": "boom"}),
+                    json.dumps({"title": "C", "status": "ok", "pipeline_status": "PARTIALLY_COMPLETED", "predictions": {}}),
                 ]) + "\n",
                 encoding="utf-8",
             )
-            loaded = load_jsonl_checkpoint(ckpt)
-            self.assertEqual(list(loaded.keys()), ["A"])
+            loaded_base = load_jsonl_checkpoint(ckpt, mode="baseline")
+            self.assertEqual(sorted(loaded_base.keys()), ["A", "C"])
+            loaded_pipe = load_jsonl_checkpoint(ckpt, mode="pipeline")
+            self.assertEqual(list(loaded_pipe.keys()), ["A"])
 
 
 class TestScorerMatchingRules(unittest.TestCase):
@@ -245,6 +249,33 @@ class TestScorerMatchingRules(unittest.TestCase):
         self.assertFalse(r_present["applicable"])
         self.assertEqual(r_empty["reason"], "unparseable_gold_date")
         self.assertEqual(r_present["reason"], "unparseable_gold_date")
+
+    def test_expiry_duration_scoring_requires_number_and_unit(self) -> None:
+        self.assertEqual(extract_durations("two (2) year(s)"), [(2, "year")])
+        self.assertEqual(extract_durations("six (6) months"), [(6, "month")])
+        self.assertEqual(extract_durations("fourth (4th) anniversary"), [(4, "year")])
+
+        spec = FIELDS_BY_ID["expiry_or_term"]
+        # Exact number & unit match against labelled term wording
+        ok = score_core_value(spec, "2 years", "6/1/06", gold_spans=["two (2) year(s) commencing on the Effective Date"])
+        self.assertTrue(ok["applicable"])
+        self.assertTrue(ok["exact"])
+        self.assertEqual(ok["reason"], "term_duration_exact")
+
+        # Wrong number blocked
+        bad_num = score_core_value(spec, "5 years", "6/1/06", gold_spans=["two (2) year(s) commencing on the Effective Date"])
+        self.assertFalse(bad_num["exact"])
+        self.assertEqual(bad_num["reason"], "term_duration_mismatch")
+
+        # Wrong unit blocked
+        bad_unit = score_core_value(spec, "2 months", "6/1/06", gold_spans=["two (2) year(s) commencing on the Effective Date"])
+        self.assertFalse(bad_unit["exact"])
+        self.assertEqual(bad_unit["reason"], "term_duration_mismatch")
+
+        # Explicit calendar date in gold span still uses exact (Y, M, D)
+        cal = score_core_value(spec, "December 31, 2025", "12/31/25", gold_spans=["until December 31, 2025"])
+        self.assertTrue(cal["exact"])
+        self.assertEqual(cal["reason"], "date_exact")
 
 
 class TestBaselineExtractor(unittest.TestCase):

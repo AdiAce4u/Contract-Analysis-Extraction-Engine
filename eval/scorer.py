@@ -390,17 +390,86 @@ def split_party_names(text: str) -> List[str]:
     return cleaned
 
 
+_WORD_NUMBERS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+    "eighteen": 18, "nineteen": 19, "twenty": 20, "twenty-one": 21, "twenty-two": 22,
+    "twenty-three": 23, "twenty-four": 24, "twenty-five": 25, "thirty": 30,
+    "thirty-five": 35, "forty": 40, "forty-five": 45, "fifty": 50, "sixty": 60,
+    "ninety": 90, "hundred": 100,
+    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+    "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
+}
+_UNIT_NORM = {
+    "day": "day", "days": "day", "day(s)": "day",
+    "week": "week", "weeks": "week", "week(s)": "week",
+    "month": "month", "months": "month", "month(s)": "month",
+    "year": "year", "years": "year", "year(s)": "year", "yr": "year", "yrs": "year",
+    "anniversary": "year",
+}
+_WORD_NUM_PAT = "|".join(sorted(_WORD_NUMBERS.keys(), key=len, reverse=True))
+_DURATION_RE = re.compile(
+    rf"\b(?:(?P<word>{_WORD_NUM_PAT})\s*\(\s*(?P<paren>\d+)(?:st|nd|rd|th)?\s*\)|(?P<num>\d+)|(?P<word_only>{_WORD_NUM_PAT}))"
+    r"(?:st|nd|rd|th)?\s*[-\s]?\s*(?P<unit>day\(s\)|days?|week\(s\)|weeks?|month\(s\)|months?|year\(s\)|years?|yrs?|anniversary)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_durations(text: str) -> List[Tuple[int, str]]:
+    """Extract normalized (number, unit) duration pairs preserving document order."""
+    if not text:
+        return []
+    s = unicodedata.normalize("NFKC", text).translate(_QUOTE_TRANS).lower()
+    out: List[Tuple[int, str]] = []
+    for m in _DURATION_RE.finditer(s):
+        unit_raw = m.group("unit").lower()
+        unit = _UNIT_NORM.get(unit_raw)
+        if not unit:
+            continue
+        if m.group("paren"):
+            num = int(m.group("paren"))
+        elif m.group("num"):
+            num = int(m.group("num"))
+        else:
+            w = (m.group("word") or m.group("word_only") or "").lower()
+            num = _WORD_NUMBERS.get(w, 0)
+        if num > 0:
+            out.append((num, unit))
+    return out
+
+
 def score_core_value(
     field_spec: FieldSpec,
     pred_value: Optional[str],
     gold_answer: Optional[str],
+    gold_spans: Optional[Sequence[str]] = None,
 ) -> Dict[str, object]:
-    """Score a core field's extracted value against master_clauses.csv *-Answer."""
+    """Score a core field's extracted value against master_clauses.csv / gold term wording."""
     gold_raw = (gold_answer or "").strip()
+    pred_raw = (pred_value or "").strip()
+
+    # v1.2.0: For expiry_or_term, score stated relative durations against labelled term wording
+    if field_spec.id == "expiry_or_term" and gold_spans:
+        gold_term_text = " ; ".join(s for s in gold_spans if isinstance(s, str) and s.strip())
+        gold_has_calendar_date = parse_date_value(gold_term_text) is not None
+        gold_durs = extract_durations(gold_term_text)
+        if gold_durs and not gold_has_calendar_date:
+            if not pred_raw:
+                return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred_term"}
+            pred_durs = extract_durations(pred_raw)
+            if not pred_durs:
+                return {"applicable": True, "exact": False, "f1": 0.0, "reason": "missing_pred_duration"}
+            ok = pred_durs[0] == gold_durs[0]
+            return {
+                "applicable": True,
+                "exact": ok,
+                "f1": 1.0 if ok else 0.0,
+                "reason": "term_duration_exact" if ok else "term_duration_mismatch",
+            }
+
     if not gold_raw or gold_raw.lower() in {"none", "no", "n/a", "[]"}:
         return {"applicable": False, "exact": False, "f1": None, "reason": "no_gold_answer"}
-
-    pred_raw = (pred_value or "").strip()
 
     if field_spec.field_type == "date":
         g_date = parse_date_value(gold_raw)
@@ -547,7 +616,12 @@ def score_run(
                 pv = pred_values.get(f.id) if isinstance(pred_values, Mapping) else None  # type: ignore[union-attr]
                 if not pv and raw_pred_list:
                     pv = "; ".join(str(x) for x in raw_pred_list if str(x).strip())
-                vscore = score_core_value(f, pv, core_answers.get(f.id))
+                vscore = score_core_value(
+                    f,
+                    pv,
+                    core_answers.get(f.id),
+                    gold_spans=gold_fields.get(f.id, []),
+                )
                 res["value_score"] = vscore
                 if vscore["applicable"]:
                     st_f = field_stats[f.id]

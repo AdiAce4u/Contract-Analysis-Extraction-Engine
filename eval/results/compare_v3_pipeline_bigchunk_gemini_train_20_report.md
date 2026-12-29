@@ -1,4 +1,4 @@
-# Pipeline Evaluation — gemini / gemini-3.5-flash-lite (train, n=20)
+# Rescored v1.2.0 — compare_v3_pipeline_bigchunk_gemini_train_20
 
 - **Scored docs:** 20 / 20 (errors: 0)
 - **Macro Presence F1 (all 15):** 0.7474
@@ -8,7 +8,7 @@
 - **Mean Best-Span F1 (gold+):** 0.5116
 - **Doc Hit Recall (exact / strict / partial):** 0.3353 / 0.4059 / 0.6412
 - **Grounded Quote Rate:** 0.9401 (157/167)
-- **Core Value Scoring (master_clauses.csv):** exact=0.6875 | mean_F1=0.7483 (support=80)
+- **Core Value Scoring (master_clauses.csv):** exact=0.7625 | mean_F1=0.8233 (support=80)
 - **Numeric/Date Conflicts Blocked:** 18
 
 | Field | Group | Pos | Pred+ | P | R | F1 | Span F1 | Exact | Strict | Partial | Grounded | ValExact | ValF1 | Conflicts |
@@ -16,7 +16,7 @@
 | parties | core | 20 | 19 | 1.00 | 0.95 | 0.97 | 0.10 | 0.00 | 0.00 | 0.00 | 1.00 | 0.50 | 0.66 | 0 |
 | agreement_date | core | 19 | 17 | 0.94 | 0.84 | 0.89 | 0.40 | 0.00 | 0.11 | 0.79 | 1.00 | 0.83 | 0.83 | 1 |
 | effective_date | core | 17 | 16 | 1.00 | 0.94 | 0.97 | 0.45 | 0.24 | 0.24 | 0.76 | 1.00 | 0.93 | 0.93 | 6 |
-| expiry_or_term | core | 15 | 15 | 0.93 | 0.93 | 0.93 | 0.79 | 0.60 | 0.67 | 0.73 | 0.93 | 0.20 | 0.20 | 3 |
+| expiry_or_term | core | 15 | 15 | 0.93 | 0.93 | 0.93 | 0.79 | 0.60 | 0.67 | 0.73 | 0.93 | 0.80 | 0.80 | 3 |
 | governing_law | core | 17 | 16 | 1.00 | 0.94 | 0.97 | 0.91 | 0.88 | 0.88 | 0.88 | 0.94 | 0.82 | 0.92 | 0 |
 | termination_for_convenience | clause | 10 | 9 | 1.00 | 0.90 | 0.95 | 0.62 | 0.20 | 0.40 | 0.80 | 0.89 | - | - | 0 |
 | cap_on_liability | clause | 12 | 7 | 0.86 | 0.50 | 0.63 | 0.26 | 0.25 | 0.25 | 0.50 | 0.86 | - | - | 0 |

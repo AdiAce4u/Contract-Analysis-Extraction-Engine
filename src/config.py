@@ -83,7 +83,7 @@ CACHE_DIR = os.environ.get("CONTRACT_CACHE_DIR", ".cache")
 # Version identifiers for cache invalidation
 PARSER_VERSION = "2.0.0"
 CHUNKER_VERSION = "2.1.0"
-PROMPT_VERSION = "3.0.0"
+PROMPT_VERSION = "3.1.0"
 SCHEMA_VERSION = "3.0.0"
 
 # Ingestion & profiling thresholds
@@ -124,10 +124,10 @@ PROVIDER_CONFIGS: Dict[str, ProviderConfig] = {
         provider=PROVIDER_GEMINI,
         default_model=GEMINI_MODEL,
         context_window_tokens=1_000_000,
-        max_input_tokens=36_000,
+        max_input_tokens=32_000,
         max_output_tokens=4_096,
-        chunk_max_input_tokens=29_000,
-        chunk_max_chars=101_500,
+        chunk_max_input_tokens=12_000,
+        chunk_max_chars=36_000,
         chunk_overlap_tokens=350,
         safety_margin_tokens=512,
         tpm_limit=250_000,

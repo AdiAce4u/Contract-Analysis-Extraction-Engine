@@ -1,4 +1,4 @@
-# Rescored — compare_v2_baseline_gemini_train_20
+# Rescored v1.2.0 — compare_v2_baseline_gemini_train_20
 
 - **Scored docs:** 20 / 20 (errors: 0)
 - **Macro Presence F1 (all 15):** 0.7984
@@ -8,7 +8,7 @@
 - **Mean Best-Span F1 (gold+):** 0.6325
 - **Doc Hit Recall (exact / strict / partial):** 0.5529 / 0.6471 / 0.7647
 - **Grounded Quote Rate:** 0.9883 (253/256)
-- **Core Value Scoring (master_clauses.csv):** exact=0.4875 | mean_F1=0.6057 (support=80)
+- **Core Value Scoring (master_clauses.csv):** exact=0.575 | mean_F1=0.6931 (support=80)
 - **Numeric/Date Conflicts Blocked:** 36
 
 | Field | Group | Pos | Pred+ | P | R | F1 | Span F1 | Exact | Strict | Partial | Grounded | ValExact | ValF1 | Conflicts |
@@ -16,7 +16,7 @@
 | parties | core | 20 | 20 | 1.00 | 1.00 | 1.00 | 0.42 | 0.50 | 0.65 | 0.80 | 1.00 | 0.20 | 0.43 | 0 |
 | agreement_date | core | 19 | 16 | 0.94 | 0.79 | 0.86 | 0.78 | 0.74 | 0.79 | 0.79 | 1.00 | 0.72 | 0.72 | 0 |
 | effective_date | core | 17 | 16 | 1.00 | 0.94 | 0.97 | 0.73 | 0.71 | 0.71 | 0.82 | 1.00 | 0.87 | 0.87 | 3 |
-| expiry_or_term | core | 15 | 15 | 0.93 | 0.93 | 0.93 | 0.62 | 0.47 | 0.53 | 0.80 | 0.95 | 0.20 | 0.20 | 7 |
+| expiry_or_term | core | 15 | 15 | 0.93 | 0.93 | 0.93 | 0.62 | 0.47 | 0.53 | 0.80 | 0.95 | 0.90 | 0.90 | 7 |
 | governing_law | core | 17 | 17 | 1.00 | 1.00 | 1.00 | 0.77 | 0.59 | 0.65 | 0.65 | 1.00 | 0.41 | 0.70 | 0 |
 | termination_for_convenience | clause | 10 | 7 | 1.00 | 0.70 | 0.82 | 0.50 | 0.30 | 0.30 | 0.60 | 1.00 | - | - | 3 |
 | cap_on_liability | clause | 12 | 7 | 1.00 | 0.58 | 0.74 | 0.34 | 0.50 | 0.50 | 0.58 | 0.91 | - | - | 0 |

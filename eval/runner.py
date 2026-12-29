@@ -15,7 +15,7 @@ import hashlib
 import json
 import random
 from pathlib import Path
-import tempfile
+import shutil
 import threading
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -122,19 +122,33 @@ def select_titles(
     return pool
 
 
-def load_jsonl_checkpoint(path: Path) -> Dict[str, Dict[str, object]]:
-    """Load completed 'ok' records from an existing JSONL checkpoint file."""
-    done: Dict[str, Dict[str, object]] = {}
+def load_jsonl_checkpoint(path: Path, mode: str = "baseline") -> Dict[str, Dict[str, object]]:
+    """Load latest fully-completed records from an existing JSONL checkpoint file.
+
+    In pipeline mode, PARTIALLY_COMPLETED and FAILED documents are NOT treated
+    as complete so a rerun retries only their failed chunks via the persistent
+    SQLite chunk cache.
+    """
+    latest: Dict[str, Dict[str, object]] = {}
     if not path.is_file():
-        return done
+        return latest
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
         rec = json.loads(line)
-        if rec.get("status") == "ok":
-            done[str(rec["title"])] = rec
-    return done
+        title = str(rec.get("title", ""))
+        if not title:
+            continue
+        if mode == "pipeline":
+            if rec.get("pipeline_status") == "COMPLETED":
+                latest[title] = rec
+            else:
+                latest.pop(title, None)
+        else:
+            if rec.get("status") == "ok":
+                latest[title] = rec
+    return latest
 
 
 def _run_pipeline_doc_instrumented(
@@ -190,6 +204,7 @@ def _run_pipeline_doc_instrumented(
 
         predictions: Dict[str, List[str]] = {}
         pred_values: Dict[str, str] = {}
+        spans_detail: Dict[str, List[Dict[str, object]]] = {}
         conflict_fields: List[str] = []
         failed_fields: List[str] = []
 
@@ -197,22 +212,38 @@ def _run_pipeline_doc_instrumented(
             fr = res.field_results.get(spec.id)
             if not fr:
                 predictions[spec.id] = []
+                spans_detail[spec.id] = []
                 continue
             if fr.status == "conflict":
                 conflict_fields.append(spec.id)
             elif fr.status == "failed":
                 failed_fields.append(spec.id)
             spans = fr.spans or []
-            quotes = [
-                (sp.quote or sp.value or "").strip()
-                for sp in spans
-                if (sp.quote or sp.value or "").strip()
-            ]
+            span_cids = fr.span_chunk_ids or []
+            quotes: List[str] = []
+            details: List[Dict[str, object]] = []
+            for idx_s, sp in enumerate(spans):
+                q = (sp.quote or sp.value or "").strip()
+                if q:
+                    quotes.append(q)
+                    details.append({
+                        "chunk_id": span_cids[idx_s] if idx_s < len(span_cids) else (fr.chunk_ids[0] if fr.chunk_ids else None),
+                        "value": sp.value,
+                        "quote": sp.quote,
+                        "page": sp.page,
+                    })
             if not quotes and (fr.quote or fr.value):
                 q = (fr.quote or fr.value or "").strip()
                 if q:
                     quotes = [q]
+                    details.append({
+                        "chunk_id": fr.chunk_ids[0] if fr.chunk_ids else None,
+                        "value": fr.value,
+                        "quote": fr.quote,
+                        "page": fr.page,
+                    })
             predictions[spec.id] = quotes
+            spans_detail[spec.id] = details
             if fr.value:
                 pred_values[spec.id] = fr.value
 
@@ -223,6 +254,7 @@ def _run_pipeline_doc_instrumented(
             "pipeline_status": res.status,
             "predictions": predictions,
             "pred_values": pred_values,
+            "spans_detail": spans_detail,
             "provider": res.provider,
             "requested_model": res.requested_model,
             "model_version": ",".join(res.reported_models) or "unknown",
@@ -305,57 +337,66 @@ def run_eval(
     summary_path = results_dir / f"{ts_name}_summary.json"
     report_path = results_dir / f"{ts_name}_report.md"
 
-    existing = load_jsonl_checkpoint(jsonl_path) if resume else {}
+    existing = load_jsonl_checkpoint(jsonl_path, mode=mode) if resume else {}
+    persisted: Dict[str, Dict[str, object]] = dict(existing)
     records: List[Dict[str, object]] = []
 
-    with tempfile.TemporaryDirectory() as fresh_cache_dir:
-        eval_cache = PipelineCache(fresh_cache_dir)
-        file_mode = "a" if (resume and jsonl_path.exists()) else "w"
-        with jsonl_path.open(file_mode, encoding="utf-8") as fh:
-            for idx, title in enumerate(titles, 1):
-                if title in existing:
-                    rec = existing[title]
-                    records.append(rec)
-                    print(f"[{idx:2d}/{len(titles)}] CACHED  {title[:68]}")
-                    continue
+    # Persistent per-run SQLite chunk cache inside gitignored CACHE_DIR so reruns retry ONLY failed chunks
+    cache_dir = Path(config.CACHE_DIR) / f"eval_{ts_name}"
+    if not resume and cache_dir.exists():
+        shutil.rmtree(cache_dir, ignore_errors=True)
+    eval_cache = PipelineCache(str(cache_dir))
 
-                if mode == "baseline":
-                    res = run_baseline_on_text(
-                        title=title,
-                        contract_text=context_by_title[title],
-                        provider=provider,
-                        api_key=api_key,
-                        model=resolved_model,
-                    )
-                    rec = asdict(res)
-                else:
-                    rec = _run_pipeline_doc_instrumented(
-                        title=title,
-                        contract_text=context_by_title[title],
-                        provider=provider,
-                        api_key=api_key,
-                        model_id=resolved_model,
-                        cache=eval_cache,
-                    )
+    for idx, title in enumerate(titles, 1):
+        if title in existing:
+            rec = existing[title]
+            records.append(rec)
+            print(f"[{idx:2d}/{len(titles)}] CACHED  {title[:68]}")
+            continue
 
-                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                fh.flush()
-                records.append(rec)
+        if mode == "baseline":
+            res = run_baseline_on_text(
+                title=title,
+                contract_text=context_by_title[title],
+                provider=provider,
+                api_key=api_key,
+                model=resolved_model,
+            )
+            rec = asdict(res)
+        else:
+            rec = _run_pipeline_doc_instrumented(
+                title=title,
+                contract_text=context_by_title[title],
+                provider=provider,
+                api_key=api_key,
+                model_id=resolved_model,
+                cache=eval_cache,
+            )
 
-                status_tag = "OK     " if rec.get("status") == "ok" else "ERROR  "
-                extra = (
-                    f"calls={rec.get('calls_made', 0)} splits={rec.get('split_count', 0)} "
-                    f"tok={rec.get('estimated_input_tokens', 0)} {rec.get('elapsed_seconds', 0):.1f}s"
-                )
-                if mode == "pipeline":
-                    extra += (
-                        f" disc={rec.get('discarded_findings', 0)}"
-                        f" conf={len(rec.get('conflict_fields') or [])}"
-                        f" failf={len(rec.get('failed_fields') or [])}"
-                    )
-                if rec.get("error"):
-                    extra += f" err={str(rec['error'])[:80]}"
-                print(f"[{idx:2d}/{len(titles)}] {status_tag} {title[:52]:<52} | {extra}")
+        records.append(rec)
+        persisted[title] = rec
+        # Persist checkpoint immediately without losing cached entries for later titles
+        jsonl_path.write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in persisted.values()) + "\n",
+            encoding="utf-8",
+        )
+
+        status_tag = "OK     " if rec.get("status") == "ok" else "ERROR  "
+        if mode == "pipeline" and rec.get("pipeline_status") == "PARTIALLY_COMPLETED":
+            status_tag = "PARTIAL"
+        extra = (
+            f"calls={rec.get('calls_made', 0)} splits={rec.get('split_count', 0)} "
+            f"tok={rec.get('estimated_input_tokens', 0)} {rec.get('elapsed_seconds', 0):.1f}s"
+        )
+        if mode == "pipeline":
+            extra += (
+                f" disc={rec.get('discarded_findings', 0)}"
+                f" conf={len(rec.get('conflict_fields') or [])}"
+                f" failf={len(rec.get('failed_fields') or [])}"
+            )
+        if rec.get("error"):
+            extra += f" err={str(rec['error'])[:80]}"
+        print(f"[{idx:2d}/{len(titles)}] {status_tag} {title[:52]:<52} | {extra}")
 
     summary = score_run(
         records,
@@ -384,7 +425,7 @@ def run_eval(
         "total_elapsed_seconds": round(sum(float(r.get("elapsed_seconds", 0.0)) for r in records), 2),
         "core_answer_docs_matched": len(core_answers),
         "fields_count": len(FIELDS),
-        "matching_rules_version": "1.1.0",
+        "matching_rules_version": "1.2.0",
     }
 
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
