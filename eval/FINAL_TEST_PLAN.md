@@ -43,7 +43,10 @@
 2. **Extraction Quality (all 15 fields, plus Core-5 & Clause-10):**
    - Macro Presence F1, Core-5 Presence F1, Clause-10 Presence F1, Micro Presence P / R / F1.
    - Mean Best-Span F1 (gold+), Doc Hit Recall (`exact` / `strict` / `partial`).
-   - Grounded Quote Rate (against extracted text AND canonical CUAD text).
+   - **Grounded Quote Rate:**
+     - **Primary:** exact or whitespace-normalized match against the **PDF's own extracted text** (after `extract_pages()` + `normalize_document()`). **Fuzzy matches do not count.**
+     - **Secondary:** exact or whitespace-normalized match against canonical **`CUAD_v1.json` text**. **Fuzzy matches do not count.**
+     - Reported separately with `grounded / total_quotes` counts (never blending primary and secondary or counting fuzzy matches as grounded).
    - Numeric/Date Conflicts Blocked.
 3. **Core Field Value Quality (`MATCHING_RULES.md` `v1.2.0`):**
    - Value-level Precision, Recall, F1, Exact Accuracy, and `TP / FP / FN / gold+ / pred+` counts for each of the 5 core fields + `MICRO_CORE_DOC` (+ entity-level P/R/TP/FP/FN for `parties`).
