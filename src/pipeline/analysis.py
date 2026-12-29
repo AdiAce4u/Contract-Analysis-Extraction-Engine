@@ -1101,6 +1101,8 @@ def run_analysis_pipeline(
                 is_derived_value=res.is_derived_value,
                 full_coverage=full_coverage,
                 support_reason=sup_reason,
+                field_id=fid,
+                field_group=spec.group,
             )
             res.review_status = rev_status
             res.confidence_band = band
@@ -1112,6 +1114,8 @@ def run_analysis_pipeline(
                 value_supported=None,
                 is_derived_value=False,
                 full_coverage=full_coverage,
+                field_id=fid,
+                field_group=spec.group,
             )
             res.review_status = rev_status
             res.confidence_band = band

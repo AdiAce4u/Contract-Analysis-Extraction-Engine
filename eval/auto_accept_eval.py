@@ -102,6 +102,8 @@ def evaluate_auto_accept(jsonl_path: Path, show_errors: bool = False) -> Dict[st
                     is_derived_value=any_drv,
                     full_coverage=full_coverage,
                     support_reason=first_rsn,
+                    field_id=spec.id,
+                    field_group=spec.group,
                 )
             else:
                 rev_status, band, reasons = evaluate_field_review(
@@ -110,6 +112,8 @@ def evaluate_auto_accept(jsonl_path: Path, show_errors: bool = False) -> Dict[st
                     value_supported=None,
                     is_derived_value=False,
                     full_coverage=full_coverage,
+                    field_id=spec.id,
+                    field_group=spec.group,
                 )
 
             if rev_status == "auto_accepted":
@@ -149,7 +153,14 @@ def evaluate_auto_accept(jsonl_path: Path, show_errors: bool = False) -> Dict[st
                 for r in reasons:
                     b["review_reasons"][r] += 1
 
-    out: Dict[str, object] = {"source": str(jsonl_path), "docs": len(recs), "groups": {}}
+    out: Dict[str, object] = {
+        "auto_accept_rules_version": "2.0.0",
+        "source": str(jsonl_path),
+        "docs": len(recs),
+        "groups": {},
+    }
+    all_tot = all_aa = all_sc = all_ok = all_err = all_un = all_nr = all_fail = 0
+    all_reasons: Counter = Counter()
     for grp in ("core", "clause"):
         b = groups[grp]
         tot = b["total_fields"]
@@ -170,6 +181,28 @@ def evaluate_auto_accept(jsonl_path: Path, show_errors: bool = False) -> Dict[st
             "failed": b["failed"],
             "review_reasons": dict(b["review_reasons"].most_common()),
         }
+        all_tot += tot
+        all_aa += aa
+        all_sc += sc
+        all_ok += b["auto_correct"]
+        all_err += err
+        all_un += b["auto_unscorable"]
+        all_nr += b["needs_review"]
+        all_fail += b["failed"]
+        all_reasons.update(b["review_reasons"])
+    out["groups"]["all_15"] = {
+        "total_fields": all_tot,
+        "auto_accepted": all_aa,
+        "auto_accepted_share": round(all_aa / all_tot, 4) if all_tot else 0.0,
+        "auto_scorable": all_sc,
+        "auto_correct": all_ok,
+        "auto_errors": all_err,
+        "auto_unscorable": all_un,
+        "auto_accept_error_rate": round(all_err / all_sc, 4) if all_sc else None,
+        "needs_review": all_nr,
+        "failed": all_fail,
+        "review_reasons": dict(all_reasons.most_common()),
+    }
     if show_errors:
         out["errors_detail"] = errors_detail
     return out

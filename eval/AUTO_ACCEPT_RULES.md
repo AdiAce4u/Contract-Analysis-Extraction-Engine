@@ -1,7 +1,12 @@
 # Auto-Accept & Review Rules (Written Before Measuring)
 
-**Version:** `1.0.0`
-**Frozen Upstream:** Prompt `v3.1.0`, Schema `v3.0.0`, Matching Rules `v1.2.0`
+**Version:** `2.0.0`
+**Frozen Upstream:** Prompt `v3.1.0`, Schema `v3.0.0`, Matching Rules `v1.2.0` (unchanged)
+
+## Changelog
+
+- **v2.0.0 (2026-12-29):** Added policy rule #6: **`parties` and all 10 clause fields ALWAYS require human review** (`parties_always_review` / `clause_always_review`). Only the 4 single-value core fields (`agreement_date`, `effective_date`, `expiry_or_term`, `governing_law`) are eligible for `auto_accepted`. All scoring rules in `MATCHING_RULES.md` `v1.2.0` remain unchanged.
+- **v1.0.0 (2026-12-29):** Initial auto-accept gate rules written before first measurement.
 
 ## 1. Auto-Accept Eligibility Gate
 
@@ -23,6 +28,7 @@ A single extracted field (`MergedFieldResult`) receives `review_status = "auto_a
    - **Clause fields (10):** every numeric token in `value` (if any) must appear in `quote`, and at least 50% of significant normalized tokens in `value` must appear in `quote`.
 4. **No conflict:** `status != "conflict"` (single-value fields with differing values across chunks are sent to review with `conflict_across_chunks`).
 5. **Full coverage:** every document page was read (no `failed_pages`, no `ocr_unavailable_pages`) **and** every chunk succeeded (no `failed_chunks`).
+6. **Eligible field policy (`v2.0.0`):** **`parties` and all 10 clause fields ALWAYS require review** (`parties_always_review` / `clause_always_review`). Only the 4 single-value core fields (`agreement_date`, `effective_date`, `expiry_or_term`, `governing_law`) are eligible for `auto_accepted`.
 
 Model-reported confidence scores are **never** used to set `review_status` or `confidence_band`.
 

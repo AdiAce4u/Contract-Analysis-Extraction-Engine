@@ -413,10 +413,13 @@ def evaluate_field_review(
     is_derived_value: bool,
     full_coverage: bool,
     support_reason: Optional[str] = None,
+    field_id: Optional[str] = None,
+    field_group: Optional[str] = None,
 ) -> Tuple[ReviewStatus, ConfidenceBand, List[str]]:
     """
     Set deterministic review_status, confidence_band, and review_reasons.
     Never uses any model-reported confidence number.
+    Per AUTO_ACCEPT_RULES.md v2.0.0, `parties` and all clause fields always need review.
     """
     reasons: List[str] = []
 
@@ -449,6 +452,11 @@ def evaluate_field_review(
         reasons.append(support_reason or "derived_calculated_date")
     elif value_supported is False:
         reasons.append(support_reason or "value_not_supported_by_quote")
+
+    if field_id == "parties":
+        reasons.append("parties_always_review")
+    elif field_group == "clause":
+        reasons.append("clause_always_review")
 
     if not reasons and status == "found" and quote_match_method in ("exact", "normalized"):
         return "auto_accepted", "high", []

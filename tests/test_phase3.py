@@ -208,6 +208,44 @@ class TestPhase3ValidationAndReview(unittest.TestCase):
         self.assertEqual((st5, band5), ("needs_review", "medium"))
         self.assertIn("incomplete_coverage", rsn5)
 
+        # v2.0.0 policy: parties ALWAYS needs review even when all checks pass
+        st6, band6, rsn6 = evaluate_field_review(
+            status="found",
+            quote_match_method="exact",
+            value_supported=True,
+            is_derived_value=False,
+            full_coverage=True,
+            field_id="parties",
+            field_group="core",
+        )
+        self.assertEqual((st6, band6), ("needs_review", "medium"))
+        self.assertIn("parties_always_review", rsn6)
+
+        # v2.0.0 policy: clause fields ALWAYS need review even when all checks pass
+        st7, band7, rsn7 = evaluate_field_review(
+            status="found",
+            quote_match_method="exact",
+            value_supported=True,
+            is_derived_value=False,
+            full_coverage=True,
+            field_id="anti_assignment",
+            field_group="clause",
+        )
+        self.assertEqual((st7, band7), ("needs_review", "medium"))
+        self.assertIn("clause_always_review", rsn7)
+
+        # Single-value core field still auto-accepts when all checks pass
+        st8, band8, rsn8 = evaluate_field_review(
+            status="found",
+            quote_match_method="exact",
+            value_supported=True,
+            is_derived_value=False,
+            full_coverage=True,
+            field_id="governing_law",
+            field_group="core",
+        )
+        self.assertEqual((st8, band8, rsn8), ("auto_accepted", "high", []))
+
 
 class TestPhase3GuardrailsTokensAndVersions(unittest.TestCase):
     def test_pdf_guardrails_reject_oversized_corrupt_encrypted_and_toomanypages(self) -> None:
@@ -297,13 +335,106 @@ class TestPhase3GuardrailsTokensAndVersions(unittest.TestCase):
         self.assertIsInstance(err, DailyLimitError)
         self.assertFalse(err.retryable)
 
+    def test_partly_scanned_pdf_marked_partial_with_unread_pages(self) -> None:
+        doc = pymupdf.open()
+        doc.new_page().insert_textbox(
+            pymupdf.Rect(50, 50, 560, 760),
+            "Section 1.1\nGoverning Law: State of Delaware. " * 3,
+            fontsize=10,
+        )
+        arr = np.full((350, 260), 255, dtype=np.uint8)
+        arr[60:66, 25:235] = 0
+        arr[120:126, 25:200] = 0
+        buf = io.BytesIO()
+        Image.fromarray(arr, mode="L").save(buf, format="PNG")
+        doc.new_page().insert_image(pymupdf.Rect(10, 10, 585, 830), stream=buf.getvalue())
+        pdf = doc.tobytes()
+        doc.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch("src.pipeline.analysis.generate_structured") as mock_gen:
+                mock_gen.return_value = LLMResult(
+                    data=ChunkFieldExtraction(
+                        fields=[
+                            FieldRecord(
+                                field_id="governing_law",
+                                status="found",
+                                value="Delaware",
+                                quote="Governing Law: State of Delaware.",
+                                page=1,
+                            )
+                        ]
+                    ),
+                    provider="gemini",
+                    requested_model=config.GEMINI_MODEL,
+                    model_version="gemini-3.5-flash-lite",
+                    actual_input_tokens=50,
+                    actual_output_tokens=20,
+                    actual_total_tokens=70,
+                )
+                res = run_analysis_pipeline(pdf, api_key="k", provider="gemini", cache=PipelineCache(td))
+        self.assertEqual(res.status, "PARTIALLY_COMPLETED")
+        self.assertFalse(res.is_complete)
+        self.assertEqual(res.unread_pages, [2])
+        self.assertEqual(res.coverage.unread_pages, [2])
+        self.assertEqual(res.field_results["governing_law"].review_status, "needs_review")
+        self.assertIn("incomplete_coverage", res.field_results["governing_law"].review_reasons)
+        self.assertEqual(res.field_results["insurance"].status, "failed")
+
+    def test_versions_present_in_results_and_export_bundle(self) -> None:
+        doc = pymupdf.open()
+        doc.new_page().insert_textbox(
+            pymupdf.Rect(50, 50, 560, 760),
+            "Governing Law: State of Delaware. " * 3,
+            fontsize=10,
+        )
+        pdf = doc.tobytes()
+        doc.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch("src.pipeline.analysis.generate_structured") as mock_gen:
+                mock_gen.return_value = LLMResult(
+                    data=ChunkFieldExtraction(
+                        fields=[
+                            FieldRecord(
+                                field_id="governing_law",
+                                status="found",
+                                value="Delaware",
+                                quote="Governing Law: State of Delaware.",
+                                page=1,
+                            )
+                        ]
+                    ),
+                    provider="gemini",
+                    requested_model=config.GEMINI_MODEL,
+                    model_version="gemini-3.5-flash-lite-001",
+                    actual_input_tokens=40,
+                    actual_output_tokens=15,
+                    actual_total_tokens=55,
+                )
+                res = run_analysis_pipeline(pdf, api_key="k", provider="gemini", cache=PipelineCache(td))
+
+        self.assertEqual(res.requested_model, config.GEMINI_MODEL)
+        self.assertEqual(res.reported_models, ["gemini-3.5-flash-lite-001"])
+        self.assertEqual(res.prompt_version, config.PROMPT_VERSION)
+        self.assertEqual(res.schema_version, config.SCHEMA_VERSION)
+        self.assertEqual(res.parser_version, config.PARSER_VERSION)
+        self.assertEqual(res.chunker_version, config.CHUNKER_VERSION)
+        self.assertEqual(res.actual_total_tokens, 55)
+        self.assertEqual(res.field_results["governing_law"].review_status, "auto_accepted")
+
+        # Verify app.py export bundle includes all 5 version fields
+        app_src = (Path(__file__).resolve().parent.parent / "app.py").read_text(encoding="utf-8")
+        for key in ('"reported_models"', '"prompt_version"', '"schema_version"', '"parser_version"', '"chunker_version"'):
+            self.assertIn(key, app_src)
+
     def test_daily_limit_stops_saves_progress_and_allows_resume(self) -> None:
         doc = pymupdf.open()
         for i in range(1, 5):
             page = doc.new_page()
             page.insert_textbox(
                 pymupdf.Rect(50, 50, 560, 760),
-                f"ARTICLE {i}\n" + (f"Party A agrees to perform clause {i} within 30 days. " * 60),
+                f"ARTICLE {i}\nGoverning Law: State of Delaware.\n" + (f"Party A agrees to perform clause {i} within 30 days. " * 60),
                 fontsize=9,
             )
         pdf = doc.tobytes()
@@ -321,10 +452,10 @@ class TestPhase3GuardrailsTokensAndVersions(unittest.TestCase):
                     data=ChunkFieldExtraction(
                         fields=[
                             FieldRecord(
-                                field_id="parties",
+                                field_id="governing_law",
                                 status="found",
-                                value="Party A",
-                                quote="Party A agrees",
+                                value="Delaware",
+                                quote="Governing Law: State of Delaware.",
                                 page=1,
                             )
                         ]
@@ -345,9 +476,9 @@ class TestPhase3GuardrailsTokensAndVersions(unittest.TestCase):
             self.assertEqual(r1.successful_chunks, 1)
             self.assertEqual(r1.actual_total_tokens, 120)
             self.assertEqual(calls["n"], 2)  # Stopped immediately on chunk 2!
-            self.assertEqual(r1.field_results["governing_law"].status, "failed")
-            self.assertEqual(r1.field_results["parties"].review_status, "needs_review")
-            self.assertIn("incomplete_coverage", r1.field_results["parties"].review_reasons)
+            self.assertEqual(r1.field_results["effective_date"].status, "failed")
+            self.assertEqual(r1.field_results["governing_law"].review_status, "needs_review")
+            self.assertIn("incomplete_coverage", r1.field_results["governing_law"].review_reasons)
 
             # Resume: chunk 1 comes from cache; only remaining chunks run!
             resume_calls = {"n": 0}
@@ -371,8 +502,8 @@ class TestPhase3GuardrailsTokensAndVersions(unittest.TestCase):
             self.assertIsNone(r2.stopped_reason)
             self.assertEqual(r2.cache_hits, 2)  # doc cache + chunk 1 cache
             self.assertEqual(resume_calls["n"], r2.total_chunks - 1)
-            self.assertEqual(r2.field_results["parties"].review_status, "auto_accepted")
-            self.assertEqual(r2.field_results["parties"].confidence_band, "high")
+            self.assertEqual(r2.field_results["governing_law"].review_status, "auto_accepted")
+            self.assertEqual(r2.field_results["governing_law"].confidence_band, "high")
             self.assertEqual(r2.prompt_version, config.PROMPT_VERSION)
 
 
