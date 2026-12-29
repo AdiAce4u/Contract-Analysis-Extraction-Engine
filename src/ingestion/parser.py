@@ -173,7 +173,7 @@ def extract_pages(
                 non_ws = len(re.sub(r"\s+", "", raw_text))
                 garbled = _measure_garbled_ratio(raw_text)
 
-                is_blank = (prof.page_kind == "blank") if prof else (non_ws == 0 and not tables)
+                is_blank = (prof.page_kind == "blank" and non_ws == 0 and not tables) if prof else (non_ws == 0 and not tables)
                 needs_ocr = False
                 if prof:
                     needs_ocr = prof.page_kind in ("scanned", "hybrid") or prof.bad_text_layer

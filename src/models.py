@@ -1,11 +1,30 @@
 """Pydantic schemas for extraction, structure, chunking, provenance, validation, and comparison."""
 
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 FindingCategory = Literal["CLAUSE", "RISK", "OBLIGATION", "COMPLIANCE", "ENTITY"]
 ReconciliationStatus = Literal["CONFIRMED", "MERGED", "CONFLICTING", "UNRESOLVED"]
 PipelineStatus = Literal["COMPLETED", "PARTIALLY_COMPLETED", "FAILED"]
+FieldStatus = Literal["found", "not_found", "conflict", "failed"]
+RawFieldStatus = Literal["found", "not_found"]
+TrackedFieldId = Literal[
+    "parties",
+    "agreement_date",
+    "effective_date",
+    "expiry_or_term",
+    "governing_law",
+    "termination_for_convenience",
+    "cap_on_liability",
+    "uncapped_liability",
+    "anti_assignment",
+    "exclusivity",
+    "non_compete",
+    "change_of_control",
+    "audit_rights",
+    "license_grant",
+    "insurance",
+]
 DifferenceClassification = Literal[
     "MODIFIED",
     "UNCHANGED",
@@ -166,6 +185,51 @@ class DocumentEntitiesResult(BaseModel):
     financial_amounts: List[EntityEvidence] = Field(default_factory=list)
     definitions: List[EntityEvidence] = Field(default_factory=list)
     amendment_references: List[EntityEvidence] = Field(default_factory=list)
+
+
+# --- Small single-pass per-field schema (15 tracked fields) ---
+
+
+class FieldRecord(BaseModel):
+    """Compact LLM output record for one tracked field inside a chunk."""
+
+    field_id: TrackedFieldId = Field(description="Canonical ID of one of the 15 tracked contract fields.")
+    status: RawFieldStatus = Field(
+        description="'found' when clear evidence exists in TARGET CHUNK, else 'not_found'."
+    )
+    value: Optional[str] = Field(
+        default=None,
+        description="Concise extracted value when status='found', else null.",
+    )
+    quote: Optional[str] = Field(
+        default=None,
+        description="Exact verbatim quote from TARGET CHUNK when status='found', else null.",
+    )
+    page: Optional[int] = Field(
+        default=None,
+        description="Page number containing the quote when known, else null.",
+    )
+
+
+class ChunkFieldExtraction(BaseModel):
+    """Single-pass per-chunk output covering the 15 tracked fields."""
+
+    fields: List[FieldRecord] = Field(default_factory=list)
+
+
+class MergedFieldResult(BaseModel):
+    """Deterministically merged result for one tracked field across all chunks."""
+
+    field_id: str
+    status: FieldStatus
+    value: Optional[str] = None
+    quote: Optional[str] = None
+    page: Optional[int] = None
+    section: Optional[str] = None
+    chunk_ids: List[str] = Field(default_factory=list)
+    alternatives: List[FieldRecord] = Field(default_factory=list)
+    verified: Optional[bool] = None
+    validation_note: Optional[str] = None
 
 
 # --- Atomic map findings ---
@@ -380,6 +444,8 @@ class CoverageReport(BaseModel):
     total_findings: int = 0
     validated_findings: int = 0
     unvalidated_findings: int = 0
+    discarded_findings: int = 0
+    discarded_reasons: Dict[str, int] = Field(default_factory=dict)
     validation_enabled: bool = True
     warnings: List[str] = Field(default_factory=list)
     finding_validations: List[FindingValidation] = Field(default_factory=list)
@@ -396,19 +462,22 @@ class CoverageReport(BaseModel):
 
 
 class PipelineResult(BaseModel):
-    """Top-level result returned by the map-reduce contract analysis pipeline."""
+    """Top-level result returned by the single-pass contract extraction pipeline."""
 
     status: PipelineStatus
-    mode: Literal["fast_path", "map_reduce"] = "map_reduce"
+    mode: Literal["single_pass", "fast_path", "map_reduce"] = "single_pass"
     total_chunks: int = 0
     successful_chunks: int = 0
     failed_chunks: List[int] = Field(default_factory=list)
+    field_results: Dict[str, MergedFieldResult] = Field(default_factory=dict)
     findings: List[Finding] = Field(default_factory=list)
     analysis: Optional[ComprehensiveContractAnalysis] = None
     entities: Optional[DocumentEntitiesResult] = None
     metadata: Optional[DocumentMetadata] = None
     coverage: CoverageReport = Field(default_factory=CoverageReport)
     is_complete: bool = False
+    discarded_findings: int = 0
+    discarded_reasons: Dict[str, int] = Field(default_factory=dict)
     provider: str = ""
     requested_model: str = ""
     reported_models: List[str] = Field(default_factory=list)

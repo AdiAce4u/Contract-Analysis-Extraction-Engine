@@ -42,23 +42,33 @@ from src.llm.client import (
     _validate_json_response,
     generate_structured,
 )
+from typing import get_args
+
+from src.fields import ALL_FIELD_IDS
 from src.models import (
     ChunkAnalysis,
+    ChunkFieldExtraction,
     ComprehensiveContractAnalysis,
     ContractComparison,
     Difference,
     DocumentEntitiesResult,
     EntityEvidence,
     EntityExtraction,
+    FieldRecord,
     Finding,
     PairComparisonOutput,
     RawChunkFinding,
     ReconciledItem,
     ReductionOutput,
+    TextChunk,
+    TrackedFieldId,
 )
 from src.pipeline.analysis import (
+    _compute_single_pass_chunk_budget,
+    _extract_chunk_candidates,
     _is_overlap_only_finding,
     deduplicate_findings,
+    merge_field_results,
     run_analysis_pipeline,
 )
 from src.pipeline.chunker import (
@@ -126,33 +136,57 @@ class ContractPipelineTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmpdir.cleanup()
 
-    # Scenario 1: Small contract uses fast path
+    # Scenario 1: Small contract uses same single-pass ChunkFieldExtraction schema and is cached
     def test_01_small_contract_fast_path(self) -> None:
         pdf = _make_pdf([
             "MASTER SERVICES AGREEMENT\n\n"
             "Effective Date: January 1, 2026.\n"
             "Party A shall pay Party B $10,000 within 30 days."
         ])
-        mock_analysis = ComprehensiveContractAnalysis(
-            Entities=EntityExtraction(Party_Name="Party A, Party B", Effective_Date="January 1, 2026"),
-            Clauses=[],
-            Risks=[],
-            Obligations=[],
-            Compliance=[],
+        mock_extraction = ChunkFieldExtraction(
+            fields=[
+                FieldRecord(
+                    field_id="effective_date",
+                    status="found",
+                    value="January 1, 2026",
+                    quote="Effective Date: January 1, 2026.",
+                    page=1,
+                ),
+                FieldRecord(
+                    field_id="parties",
+                    status="found",
+                    value="Party A, Party B",
+                    quote="Party A shall pay Party B",
+                    page=1,
+                ),
+                FieldRecord(field_id="governing_law", status="not_found"),
+            ]
         )
         with patch("src.pipeline.analysis.generate_structured") as mock_gen:
             mock_gen.return_value = LLMResult(
-                data=mock_analysis,
+                data=mock_extraction,
                 provider="gemini",
                 requested_model=config.GEMINI_MODEL,
                 model_version="gemini-3.5-flash-lite-001",
             )
             res = run_analysis_pipeline(pdf, api_key="k", provider="gemini", cache=self.cache)
-        self.assertEqual(res.mode, "fast_path")
+            self.assertEqual(mock_gen.call_count, 1)
+            self.assertIs(mock_gen.call_args.kwargs["response_schema"], ChunkFieldExtraction)
+
+            # Second call on the exact same short contract MUST hit chunk cache (0 LLM calls)
+            mock_gen.reset_mock()
+            cached_res = run_analysis_pipeline(pdf, api_key="k", provider="gemini", cache=self.cache)
+            mock_gen.assert_not_called()
+
+        self.assertEqual(res.mode, "single_pass")
         self.assertEqual(res.status, "COMPLETED")
         self.assertEqual(res.successful_chunks, 1)
         self.assertTrue(res.is_complete)
-        mock_gen.assert_called_once()
+        self.assertEqual(res.field_results["effective_date"].status, "found")
+        self.assertTrue(res.field_results["effective_date"].verified)
+        self.assertEqual(res.field_results["governing_law"].status, "not_found")
+        self.assertEqual(cached_res.status, "COMPLETED")
+        self.assertGreaterEqual(cached_res.cache_hits, 1)
 
     # Scenario 2: Large 100-page contract triggers map-reduce & preserves pages
     def test_02_large_100_page_contract_map_reduce(self) -> None:
@@ -440,86 +474,72 @@ class ContractPipelineTests(unittest.TestCase):
         calls = {"chunk_calls": 0}
 
         def _flaky_first_run(*args, **kwargs):
-            schema = kwargs["response_schema"]
-            if schema is DocumentEntitiesResult:
-                return LLMResult(
-                    data=_empty_entities(),
-                    provider="groq",
-                    requested_model=config.GROQ_MODEL,
-                    model_version="openai/gpt-oss-120b",
-                )
-            if schema is ChunkAnalysis:
-                calls["chunk_calls"] += 1
-                if calls["chunk_calls"] == 2:
-                    raise RuntimeError("Simulated chunk 2 failure")
-                return LLMResult(
-                    data=ChunkAnalysis(
-                        findings=[
-                            RawChunkFinding(
-                                category="OBLIGATION",
-                                description=f"Complete task from call {calls['chunk_calls']}",
-                                source_quote="shall complete Task",
-                            )
-                        ]
-                    ),
-                    provider="groq",
-                    requested_model=config.GROQ_MODEL,
-                    model_version="openai/gpt-oss-120b",
-                )
+            self.assertIs(kwargs["response_schema"], ChunkFieldExtraction)
+            calls["chunk_calls"] += 1
+            if calls["chunk_calls"] == 2:
+                raise RuntimeError("Simulated chunk 2 failure")
             return LLMResult(
-                data=ReductionOutput(),
+                data=ChunkFieldExtraction(
+                    fields=[
+                        FieldRecord(
+                            field_id="parties",
+                            status="found",
+                            value="Party A",
+                            quote="shall complete Task",
+                            page=1,
+                        )
+                    ]
+                ),
                 provider="groq",
                 requested_model=config.GROQ_MODEL,
                 model_version="openai/gpt-oss-120b",
             )
 
-        with patch("src.pipeline.analysis.generate_structured", side_effect=_flaky_first_run), \
-             patch("src.pipeline.entity_extractor.generate_structured", side_effect=_flaky_first_run):
+        with patch("src.pipeline.analysis.generate_structured", side_effect=_flaky_first_run):
             first = run_analysis_pipeline(
-                pdf, api_key="k", provider="groq", max_concurrency=1, enable_llm_reduce=False, cache=self.cache
+                pdf, api_key="k", provider="groq", max_concurrency=1, cache=self.cache
             )
         self.assertEqual(first.status, "PARTIALLY_COMPLETED")
         self.assertFalse(first.is_complete)
         self.assertEqual(first.failed_chunks, [2])
         self.assertGreater(first.successful_chunks, 0)
+        # Missing field when chunk 2 failed MUST be "failed", NEVER "not_found"
+        self.assertEqual(first.field_results["governing_law"].status, "failed")
+        self.assertEqual(first.field_results["non_compete"].status, "failed")
 
         # Resume: cached chunks should NOT be re-invoked; only chunk 2 runs!
         resume_calls = {"chunk_calls": 0}
 
         def _succeed_resume(*args, **kwargs):
-            schema = kwargs["response_schema"]
-            if schema is ChunkAnalysis:
-                resume_calls["chunk_calls"] += 1
-                return LLMResult(
-                    data=ChunkAnalysis(
-                        findings=[
-                            RawChunkFinding(
-                                category="OBLIGATION",
-                                description="Recovered obligation from chunk 2",
-                                source_quote="shall complete Task",
-                            )
-                        ]
-                    ),
-                    provider="groq",
-                    requested_model=config.GROQ_MODEL,
-                    model_version="openai/gpt-oss-120b",
-                )
+            self.assertIs(kwargs["response_schema"], ChunkFieldExtraction)
+            resume_calls["chunk_calls"] += 1
             return LLMResult(
-                data=_empty_entities(),
+                data=ChunkFieldExtraction(
+                    fields=[
+                        FieldRecord(
+                            field_id="governing_law",
+                            status="found",
+                            value="Delaware",
+                            quote="shall complete Task",
+                            page=1,
+                        )
+                    ]
+                ),
                 provider="groq",
                 requested_model=config.GROQ_MODEL,
                 model_version="openai/gpt-oss-120b",
             )
 
-        with patch("src.pipeline.analysis.generate_structured", side_effect=_succeed_resume), \
-             patch("src.pipeline.entity_extractor.generate_structured", side_effect=_succeed_resume):
+        with patch("src.pipeline.analysis.generate_structured", side_effect=_succeed_resume):
             second = run_analysis_pipeline(
-                pdf, api_key="k", provider="groq", max_concurrency=1, enable_llm_reduce=False, cache=self.cache
+                pdf, api_key="k", provider="groq", max_concurrency=1, cache=self.cache
             )
         self.assertEqual(second.status, "COMPLETED")
         self.assertTrue(second.is_complete)
         self.assertEqual(resume_calls["chunk_calls"], 1)
         self.assertGreaterEqual(second.cache_hits, first.successful_chunks)
+        self.assertEqual(second.field_results["governing_law"].status, "found")
+        self.assertEqual(second.field_results["non_compete"].status, "not_found")
 
     # Scenario 16: Invalid JSON triggers InvalidJSONError; schema mismatch triggers SchemaValidationError
     def test_16_invalid_json_and_schema_error(self) -> None:
@@ -582,34 +602,20 @@ class ContractPipelineTests(unittest.TestCase):
 
         def _ctx_overflow(*args, **kwargs):
             schema = kwargs["response_schema"]
-            if schema is DocumentEntitiesResult:
-                return LLMResult(
-                    data=_empty_entities(),
-                    provider="groq",
-                    requested_model=config.GROQ_MODEL,
-                    model_version="openai/gpt-oss-120b",
-                )
-            if schema is ChunkAnalysis:
-                if not triggered["done"]:
-                    triggered["done"] = True
-                    raise ContextLengthError("too many tokens")
-                return LLMResult(
-                    data=ChunkAnalysis(findings=[]),
-                    provider="groq",
-                    requested_model=config.GROQ_MODEL,
-                    model_version="openai/gpt-oss-120b",
-                )
+            self.assertIs(kwargs["response_schema"], ChunkFieldExtraction)
+            if not triggered["done"]:
+                triggered["done"] = True
+                raise ContextLengthError("too many tokens")
             return LLMResult(
-                data=ReductionOutput(),
+                data=ChunkFieldExtraction(fields=[]),
                 provider="groq",
                 requested_model=config.GROQ_MODEL,
                 model_version="openai/gpt-oss-120b",
             )
 
-        with patch("src.pipeline.analysis.generate_structured", side_effect=_ctx_overflow), \
-             patch("src.pipeline.entity_extractor.generate_structured", side_effect=_ctx_overflow):
+        with patch("src.pipeline.analysis.generate_structured", side_effect=_ctx_overflow):
             res = run_analysis_pipeline(
-                pdf, api_key="k", provider="groq", max_concurrency=1, enable_llm_reduce=False, cache=self.cache
+                pdf, api_key="k", provider="groq", max_concurrency=1, cache=self.cache
             )
         self.assertTrue(triggered["done"])
         self.assertEqual(res.status, "COMPLETED")
@@ -704,40 +710,154 @@ class ContractPipelineTests(unittest.TestCase):
         self.assertIn("CORRECTION REQUIRED", seen_prompts[1])
         self.assertIn("expected string, but got object", seen_prompts[1])
 
-    # Scenario 23: Failed entity extraction or reduction NEVER reports COMPLETED
+    # Scenario 23: Unread page (ocr_unavailable) NEVER returns COMPLETED or not_found
     def test_23_failed_stage_never_completed(self) -> None:
+        pdf = _make_pdf(["Section 1.1\nParty A shall pay Party B $1,000."], add_scanned_page=True)
+        with patch("src.ingestion.ocr.pytesseract", None, create=True), \
+             patch("src.pipeline.analysis.generate_structured") as mock_gen:
+            mock_gen.return_value = LLMResult(
+                data=ChunkFieldExtraction(
+                    fields=[
+                        FieldRecord(
+                            field_id="parties",
+                            status="found",
+                            value="Party A, Party B",
+                            quote="Party A shall pay Party B",
+                            page=1,
+                        )
+                    ]
+                ),
+                provider="gemini",
+                requested_model=config.GEMINI_MODEL,
+                model_version="gemini-3.5-flash-lite",
+            )
+            res = run_analysis_pipeline(pdf, api_key="k", provider="gemini", cache=self.cache)
+        self.assertEqual(res.status, "PARTIALLY_COMPLETED")
+        self.assertFalse(res.is_complete)
+        self.assertEqual(res.field_results["parties"].status, "found")
+        self.assertEqual(res.field_results["governing_law"].status, "failed")
+        self.assertEqual(res.field_results["insurance"].status, "failed")
+
+    # Scenario 25: Conflicting values across chunks are preserved as status='conflict'
+    def test_25_conflicting_values_kept_as_conflict(self) -> None:
         pages_text = [
-            f"ARTICLE {i}\n" + (f"Party A shall perform duty {i} within 30 days. " * 25)
-            for i in range(1, 14)
+            "ARTICLE I\nGoverning Law: State of Delaware.\n" + ("Standard contract clause text for agreement terms. " * 90),
+            "ARTICLE II\nPayment terms apply.\n" + ("Standard contract clause text for agreement terms. " * 90),
+            "ARTICLE III\nConfidentiality obligations apply.\n" + ("Standard contract clause text for agreement terms. " * 90),
+            "ARTICLE IV\nGoverning Law: State of New York.\n" + ("Standard contract clause text for agreement terms. " * 90),
         ]
         pdf = _make_pdf(pages_text)
+        seen = {"n": 0}
 
-        def _fail_entities(*args, **kwargs):
-            schema = kwargs["response_schema"]
-            if schema is DocumentEntitiesResult:
-                raise RuntimeError("Simulated entity failure")
-            if schema is ChunkAnalysis:
+        def _conflicting_chunks(*args, **kwargs):
+            seen["n"] += 1
+            if seen["n"] == 1:
                 return LLMResult(
-                    data=ChunkAnalysis(findings=[]),
+                    data=ChunkFieldExtraction(
+                        fields=[
+                            FieldRecord(
+                                field_id="governing_law",
+                                status="found",
+                                value="Delaware",
+                                quote="Governing Law: State of Delaware.",
+                                page=1,
+                            )
+                        ]
+                    ),
                     provider="groq",
                     requested_model=config.GROQ_MODEL,
                     model_version="openai/gpt-oss-120b",
                 )
             return LLMResult(
-                data=ReductionOutput(),
+                data=ChunkFieldExtraction(
+                    fields=[
+                        FieldRecord(
+                            field_id="governing_law",
+                            status="found",
+                            value="New York",
+                            quote="Governing Law: State of New York.",
+                            page=2,
+                        )
+                    ]
+                ),
                 provider="groq",
                 requested_model=config.GROQ_MODEL,
                 model_version="openai/gpt-oss-120b",
             )
 
-        with patch("src.pipeline.analysis.generate_structured", side_effect=_fail_entities), \
-             patch("src.pipeline.entity_extractor.generate_structured", side_effect=_fail_entities):
-            res = run_analysis_pipeline(
-                pdf, api_key="k", provider="groq", max_concurrency=1, enable_llm_reduce=False, cache=self.cache
+        with patch("src.pipeline.analysis.generate_structured", side_effect=_conflicting_chunks):
+            res = run_analysis_pipeline(pdf, api_key="k", provider="groq", max_concurrency=1, cache=self.cache)
+        self.assertEqual(res.status, "COMPLETED")
+        gov = res.field_results["governing_law"]
+        self.assertEqual(gov.status, "conflict")
+        self.assertEqual([a.value for a in gov.alternatives], ["Delaware", "New York"])
+        self.assertGreaterEqual(len(gov.chunk_ids), 2)
+        self.assertTrue(any("Governing Law" in inc for inc in res.analysis.Inconsistencies))
+
+    # Scenario 26: Discarded findings are counted and logged
+    def test_26_discarded_findings_counted_and_logged(self) -> None:
+        chunk = TextChunk(
+            chunk_id="chunk_002",
+            chunk_index=2,
+            total_chunks=2,
+            page_start=2,
+            page_end=2,
+            section_path=["Section 2"],
+            text="Governing law is Delaware. Termination requires 30 days written notice.",
+            overlap_text="This overlap-only phrase mentions New York law exclusively.",
+            char_count=70,
+            estimated_tokens=20,
+            start_offset=100,
+            end_offset=170,
+            chunk_sha256="abc",
+        )
+        raw = ChunkFieldExtraction(
+            fields=[
+                FieldRecord(
+                    field_id="governing_law",
+                    status="found",
+                    value="New York",
+                    quote="This overlap-only phrase mentions New York law exclusively.",
+                    page=2,
+                ),
+                FieldRecord(field_id="effective_date", status="found", value=None, quote=None, page=2),
+                FieldRecord(
+                    field_id="termination_for_convenience",
+                    status="found",
+                    value="30 days notice",
+                    quote="Termination requires 30 days written notice.",
+                    page=2,
+                ),
+                FieldRecord(
+                    field_id="termination_for_convenience",
+                    status="found",
+                    value="30 days notice",
+                    quote="Termination requires 30 days written notice.",
+                    page=2,
+                ),
+            ]
+        )
+        discards: dict[str, int] = {}
+        with self.assertLogs("src.pipeline.analysis", level="WARNING") as cm:
+            cands = _extract_chunk_candidates(raw, chunk, discards)
+            merged, _ = merge_field_results(
+                cands, all_pages_read=True, all_chunks_succeeded=True, discard_counts=discards
             )
-        self.assertEqual(res.status, "PARTIALLY_COMPLETED")
-        self.assertFalse(res.is_complete)
-        self.assertTrue(any("entity extraction failed" in w.lower() for w in res.warnings))
+        self.assertEqual(discards["overlap_only"], 1)
+        self.assertEqual(discards["found_without_evidence"], 1)
+        self.assertEqual(discards["duplicate_exact"], 1)
+        self.assertEqual(merged["termination_for_convenience"].status, "found")
+        self.assertEqual(merged["governing_law"].status, "not_found")
+        self.assertTrue(any("Discarded finding" in line for line in cm.output))
+
+    # Scenario 27: TrackedFieldId stays synced with fields.py and budget uses real schema
+    def test_27_budget_matches_actual_schema_and_field_ids_synced(self) -> None:
+        self.assertEqual(list(get_args(TrackedFieldId)), list(ALL_FIELD_IDS))
+        gem_budget = _compute_single_pass_chunk_budget("gemini", "Preamble", [])
+        groq_budget = _compute_single_pass_chunk_budget("groq", "Preamble", [])
+        self.assertGreater(gem_budget, groq_budget)
+        self.assertGreaterEqual(groq_budget, config.MIN_CHUNK_TOKENS)
+        self.assertLessEqual(groq_budget, config.get_provider_config("groq").chunk_max_input_tokens)
 
     # Scenario 20: Unsupported / hallucinated quote is flagged as unvalidated
     def test_20_unverifiable_finding_flagged(self) -> None:

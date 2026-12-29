@@ -221,11 +221,7 @@ with st.sidebar:
     conc_key = f"max_conc_{_cur_provider}"
     st.session_state.setdefault(conc_key, _cur_pcfg.max_concurrency)
     with st.expander("Pipeline Options", expanded=False):
-        st.checkbox(
-            "LLM reconciliation pass",
-            key="enable_reduce",
-            help="Synthesizes deduplicated chunk findings and detects cross-section conflicts.",
-        )
+        st.caption("Single-pass 15-field extraction with deterministic code merge (no LLM reduce).")
         st.checkbox(
             "Verify quote evidence",
             key="enable_validation",
@@ -756,7 +752,8 @@ def _page_extraction_studio() -> None:
             analysis = result.analysis
             st.caption(
                 f"Status: {result.status} · Chunks: {cov.successful_chunks}/{cov.total_chunks} · "
-                f"Grounded: {cov.validated_findings}/{cov.total_findings}"
+                f"Grounded: {cov.validated_findings}/{cov.total_findings} · "
+                f"Discarded: {result.discarded_findings}"
             )
             if cov.ocr_unavailable_pages:
                 st.warning(f"OCR unavailable on page(s): {cov.ocr_unavailable_pages}")
@@ -869,6 +866,26 @@ def _page_structured_data() -> None:
         return
 
     analysis = result.analysis
+    if result.field_results:
+        render_section_head("Tracked Fields (15)")
+        fr_rows = [
+            {
+                "Field": fr.field_id,
+                "Status": fr.status,
+                "Value": fr.value or "—",
+                "Page": fr.page if fr.page is not None else "—",
+                "Verified": "Yes" if fr.verified is True else ("No" if fr.verified is False else "—"),
+                "Conflicts": len(fr.alternatives) if fr.status == "conflict" else 0,
+                "Quote": (fr.quote or "—")[:180],
+            }
+            for fr in result.field_results.values()
+        ]
+        render_data_table(pd.DataFrame(fr_rows))
+        if result.discarded_findings:
+            st.caption(
+                f"Discarded {result.discarded_findings} finding(s): {result.discarded_reasons}"
+            )
+
     render_section_head("Core Entities")
     ent_rows = [
         {"Field": k.replace("_", " "), "Value": v or "—", "SHA-256": sha[:12]}
@@ -933,6 +950,9 @@ def _page_structured_data() -> None:
         "sha256": sha,
         "ingestion_profile": profile.model_dump(),
         "coverage": result.coverage.model_dump(),
+        "discarded_findings": result.discarded_findings,
+        "discarded_reasons": result.discarded_reasons,
+        "field_results": {k: v.model_dump() for k, v in result.field_results.items()},
         "analysis": analysis.model_dump(),
     }
     st.download_button(

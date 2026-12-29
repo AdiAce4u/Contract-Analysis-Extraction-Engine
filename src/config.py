@@ -63,7 +63,7 @@ MAX_RETRY_DELAY = 30.0
 LLM_TIMEOUT_SECONDS = 120
 
 # Feature flags
-ENABLE_LLM_REDUCE = True
+ENABLE_LLM_REDUCE = False
 ENABLE_SEMANTIC_ALIGNMENT = True
 ENABLE_OCR = True
 ENABLE_FINDING_VALIDATION = True
@@ -83,8 +83,8 @@ CACHE_DIR = os.environ.get("CONTRACT_CACHE_DIR", ".cache")
 # Version identifiers for cache invalidation
 PARSER_VERSION = "2.0.0"
 CHUNKER_VERSION = "2.1.0"
-PROMPT_VERSION = "2.1.0"
-SCHEMA_VERSION = "2.1.0"
+PROMPT_VERSION = "3.0.0"
+SCHEMA_VERSION = "3.0.0"
 
 # Ingestion & profiling thresholds
 DIGITAL_MIN_CHARS = 50
