@@ -1,107 +1,147 @@
-<h1 align="center"> Contract Analysis & Extraction Engine</h1>
-<p align="center">
-  <em>An enterprise-grade, LLM-powered document intelligence system for automated legal review.</em>
-</p>
+# Contract Analysis & Extraction Engine
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.9+-blue.svg" alt="Python">
-  <img src="https://img.shields.io/badge/Streamlit-UI-FF4B4B.svg" alt="Streamlit">
-  <img src="https://img.shields.io/badge/Pydantic-Validation-e92063.svg" alt="Pydantic">
-  <img src="https://img.shields.io/badge/LLM-Google_Gemini-4285F4.svg" alt="Gemini">
-</p>
+A local, single-user legal contract analysis workstation that extracts **15 canonical contract fields** (5 core fields + 10 high-value clauses) from PDFs with **verbatim quote provenance**, **page/character offsets**, **deterministic verification & review gating**, **isolated human accept/correct storage**, **PDF quote highlighting**, and **semantic contract comparison**.
+
+> **Screenshot**
+>
+> <!-- Replace with a captured Extraction Studio screenshot, e.g. docs/screenshot.png -->
+> _[Screenshot placeholder — Extraction Studio showing PDF highlight view, extracted fields, and review status]_
 
 ---
 
-##  Overview
+## What It Does
 
-Manual contract review is notoriously slow, expensive, and error-prone. Traditional Machine Learning (ML) workflows require massive annotated datasets, while simple Named Entity Recognition (NER) fails to capture semantic meaning, legal risks, or complex obligations.
+- **Structure-aware ingestion & profiling (`src/ingestion/`):** SHA-256 identity, per-page digital/scanned/blank classification, layout/table extraction, header/footer stripping, conditional OCR hook (`ocr_unavailable` flagged explicitly when Tesseract is absent), and PDF guardrails (`<= 25 MB`, `<= 200` pages, rejects encrypted/corrupt/fully scanned PDFs).
+- **Single-pass 15-field extraction (`src/pipeline/analysis.py`):** Token-budgeted, structure-aware chunking (`12K` tokens / `36K` chars on Gemini; `3.5K` / `11K` on Groq), one `ChunkFieldExtraction` pass per chunk with untrusted-data prompt framing, deterministic merge (multi-span `parties` & clauses; conflict raised only on single-value fields), SQLite chunk caching, and daily-limit stop/resume.
+- **Deterministic evidence verification & review gate (`src/pipeline/validator.py`):** Verifies quotes strictly by `exact` or whitespace-normalized match (fuzzy matches **always** route to review), checks value support and derived dates, assigns confidence bands deterministically (never from model scores), and enforces `AUTO_ACCEPT_RULES.md v2.0.0` (`parties` and all 10 clauses always require human review).
+- **Review UI & exports (`app.py`, `src/review_store.py`, `src/ui/`):** Extraction Studio with PDF page viewer and explicit `full` / `partial` / `none` highlight status, human accept/correct decisions stored in `.cache/review_decisions.sqlite3` (separate from LLM cache), JSON/CSV exports carrying all version tags, and three-stage semantic contract comparison (`src/pipeline/comparison.py`).
 
-This project implements an **LLM-as-a-Parser architecture**. By utilizing large language models (Google Gemini) combined with strictly nested schema validation (Pydantic), this engine extracts highly complex, structured insights from unstructured legal text with **zero model training required**.
+---
 
-It was built to prioritize clean, professional engineering architecture, rapid development, and production-ready deterministic outputs.
-
-##  Core Features
-
--  **Entity Extraction:** Automatically identifies parties, key dates, monetary amounts, and jurisdiction.
--  **Clause Classification:** Categorizes clauses by legal type and business importance.
--  **Risk Assessment Engine:** Analyzes contract language for unfavorable terms, outputting severity scores and actionable mitigation strategies.
--  **Obligation Tracking:** Extracts and monitors binding commitments and deadlines for all involved parties.
--  **Compliance Auditing:** Validates contract clauses against standard legal best practices.
--  **Semantic Contract Redlining:** Compares two contracts (e.g., a received draft vs. a company standard template) to identify material legal differences without relying on brittle text-diffing tools.
-
-##  System Architecture
-
-The system is built on a strict, modular three-layer architecture designed for maintainability and scalability:
+## Pipeline Diagram
 
 ```mermaid
-graph TD
-    A[Raw PDF Contract] -->|PyMuPDF| B(Parser Layer)
-    B -->|Cleaned Text| C{Orchestration Layer}
-    C <-->|Pydantic Schemas| D[Data Models]
-    C <-->|Prompts & JSON Response| E((Gemini LLM API))
-    C -->|Structured Insights| F[Streamlit UI Layer]
+flowchart LR
+    A[PDF Upload] --> B[Guardrails & Profiler<br/>SHA-256, digital/scanned]
+    B --> C[Parser & Normalizer<br/>pages, tables, OCR flag]
+    C --> D[Structure Detector<br/>sections, hierarchy]
+    D --> E[Token-Budgeted Chunker<br/>12K Gemini / 3.5K Groq]
+    E --> F[Single-Pass 15-Field LLM<br/>SQLite chunk cache + resume]
+    F --> G[Deterministic Merge<br/>multi-span & conflicts]
+    G --> H[Validator & Review Gate<br/>exact/norm quote + value support]
+    H --> I[Streamlit UI<br/>PDF highlights, ReviewStore, export]
 ```
 
-### Tech Stack Justification
-*   **Google Gemini (Free Tier):** Chosen for its massive context window (allowing full contract ingestion without complex chunking/RAG) and excellent native JSON structured output capabilities.
-*   **Pydantic:** Crucial for enforcing deterministic, strictly typed outputs from the LLM. It guarantees that the downstream application receives reliable, predictable data structures instead of raw text.
-*   **PyMuPDF:** Selected for its high-speed text extraction and robust handling of complex PDF formatting.
-*   **Streamlit:** Enables rapid, Python-native development of a professional, interactive user interface.
+---
 
-##  Getting Started
+## Setup
 
 ### Prerequisites
-*   Python 3.9 or higher
-*   A free [Google Gemini API Key](https://aistudio.google.com/)
+- Python 3.9+ (tested on Python 3.14)
+- A [Google Gemini API key](https://aistudio.google.com/) and/or [Groq API key](https://console.groq.com/)
+- *(Optional)* Tesseract OCR + `tessdata` for scanned pages (without it, scanned/hybrid pages are flagged `ocr_unavailable` and marked `PARTIALLY_COMPLETED`).
 
-### Installation
+### Install & Configure
 
-1.  **Clone the repository** (or navigate to the project directory):
-    ```bash
-    git clone https://github.com/yourusername/contract-analysis-engine.git
-    cd contract-analysis-engine
-    ```
+```bash
+git clone https://github.com/AdiAce4u/Contract-Analysis-Extraction-Engine.git
+cd Contract-Analysis-Extraction-Engine
 
-2.  **Create a virtual environment (Recommended):**
-    ```bash
-    python -m venv venv
-    
-    # On macOS/Linux:
-    source venv/bin/activate  
-    
-    # On Windows:
-    venv\Scripts\activate
-    ```
+python -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+pip install -r requirements.txt
 
-3.  **Install dependencies:**
-    ```bash
-    pip install -r requirements.txt
-    ```
-
-### Usage
-
-> **Deployment scope & API key guarantee:** This application is **single-user and intended for local use** with backend `.env` API keys (`GEMINI_API_KEY` / `GROQ_API_KEY`). One backend key serving a single local user satisfies the key-isolation guarantee **only in single-user local mode** (no key is rendered in the UI, written to logs, exported, or cached). If you host the app for multiple users, that single backend key does **not** satisfy per-user isolation — each user must supply their own API key.
-
-1.  **Launch the Streamlit application:**
-    ```bash
-    streamlit run app.py
-    ```
-2.  **Interact with the UI:**
-    *   Open the provided local URL (usually `http://localhost:8501`) in your web browser.
-    *   Enter your Gemini API key in the sidebar.
-    *   **Tab 1 (Analysis):** Upload a single contract PDF to see entity extraction, risk assessment, and obligation tracking.
-    *   **Tab 2 (Comparison):** Upload a Template PDF and a Target PDF to run a semantic redline comparison.
-
-##  Project Structure
-
-```text
-├── app.py                # Streamlit UI & Presentation Layer
-├── llm_client.py         # LLM orchestration, prompting, and structured output handling
-├── models.py             # Pydantic schemas defining the strict data structures
-├── parser.py             # PDF text extraction and regex cleanup utilities
-├── requirements.txt      # Project dependencies
-└── README.md             # Project documentation
+cp .env.example .env            # Add GEMINI_API_KEY and/or GROQ_API_KEY
 ```
 
+> **Deployment scope & API key guarantee:** This application is **single-user and intended for local use** with backend `.env` API keys (`GEMINI_API_KEY` / `GROQ_API_KEY`). Keys are never rendered in the UI, logged, cached, or exported. One backend key serving a single local user satisfies key isolation **only in single-user local mode**; multi-user hosting requires per-user keys.
 
+### Run & Test
 
+```bash
+# Launch the Streamlit workbench (http://localhost:8501)
+streamlit run app.py
+
+# Run the unit/integration test suite (stdlib unittest)
+python -B -W error::FutureWarning -m unittest discover -s tests -v
+```
+
+---
+
+## Locked Held-Out Test Results (`n = 102` Official CUAD Test PDFs)
+
+Evaluated once on commit **`aacd60e`** (`aacd60e44083f66ff964a5aaa34518c2e23402d0`) with zero code changes during execution. Full report: [eval/results/final_test_report.md](eval/results/final_test_report.md).
+
+- **Frozen versions:** `gemini-3.5-flash-lite`, `PROMPT=3.1.0`, `SCHEMA=3.1.0`, `PARSER=2.1.1`, `CHUNKER=2.1.0`, `MATCHING_RULES=1.2.0`, `AUTO_ACCEPT_RULES=2.0.0`, `eval/splits.json v2.0.0`.
+- **Grounded quote definition:** Primary = exact or whitespace-normalized match against the **PDF's extracted text**; Secondary = exact or whitespace-normalized match against canonical **`CUAD_v1.json` text**. **Fuzzy matches do not count.**
+
+| Metric | Baseline (parsed PDF text) | Production Pipeline (PDF) |
+|---|---:|---:|
+| Docs attempted / scored | `102 / 101` | `102 / 101` |
+| Status counts | `101 COMPLETED, 1 FAILED` | `98 COMPLETED, 3 PARTIALLY_COMPLETED, 1 FAILED` |
+| Macro Presence F1 (15) | `0.8726` | **`0.8805`** |
+| Core-5 / Clause-10 Presence F1 | `0.9495` / `0.8341` | `0.9472` / **`0.8471`** |
+| Micro Presence P / R / F1 | `0.9234 / 0.9066 / 0.9149` | `0.9014 / 0.9248 / 0.9129` |
+| **Primary Grounded Quote Rate (PDF, no fuzzy)** | `94.91%` (`1,007/1,061`) | **`97.25%`** (`1,025/1,054`) |
+| Secondary Grounded Quote Rate (CUAD, no fuzzy) | `92.08%` (`977/1,061`) | `94.50%` (`996/1,054`) |
+| Core Value Exact Accuracy (micro `TP/gold+`) | `0.6206` (`229/369`) | **`0.7561`** (`279/369`) |
+| Core Value P / R / F1 (micro) | `0.5613 / 0.6206 / 0.5894` | **`0.6739 / 0.7561 / 0.7126`** |
+| `parties` entity-level F1 (`P / R`) | `0.5114` (`0.4932 / 0.5309`) | **`0.7687`** (`0.7701 / 0.7673`) |
+| Whole-doc: all 4 single-value core exact | `24/102` (`23.53%`) | **`34/102`** (`33.33%`) |
+| Whole-doc: all 15 presence exact | `33/102` (`32.35%`) | `29/102` (`28.43%`) |
+| PDF highlights (`full / partial / none`) | — | `996 (94.50%) / 38 (3.61%) / 20 (1.90%)` |
+| Validator page accuracy | — | **`1,006 / 1,006` (`100.00%`)** |
+| Auto-accept gate (`core`, `n=505`) | — | `236` (`46.73%`), `19/220` errors (**`8.64%`**), `16` unscorable |
+| Auto-accept gate (`clause`, `n=1,010`) | — | `0` (`0.00%` — all `needs_review`/`failed` per `v2.0.0`) |
+| Total chunks / calls / retries (reconciled) | `114 / 114 / 41` | `185 / 185 / 48` (`0` failed after resume) |
+| Actual total tokens (reconciled) | `1,088,531` | `1,450,549` |
+| Tokens/contract (`median / p95 / max`) | `6,377 / 34,528 / 68,446` | `8,165 / 44,725 / 89,359` |
+| Time/contract s (`median / p95 / max`) | `8.521 / 34.609 / 64.293` | `13.372 / 67.295 / 180.700` |
+
+### Missed Targets
+- **Core auto-accept error rate (`8.64%`, `19/220` scorable):** Higher than desirable for unsupervised auto-acceptance; `16` additional auto-accepted core values were unscorable due to blank `master_clauses.csv` cells.
+- **Document completion (`98/102` `COMPLETED`):** `1` PDF missed by exact normalized-stem lookup (`HarpoonTherapeuticsInc`, trailing `_Option Agreement` suffix); `3` PDFs flagged `PARTIALLY_COMPLETED` because Tesseract OCR is not installed (`13` `ocr_unavailable` pages).
+- **Per-field & micro regressions vs. baseline:** Lower on `all_15` micro presence F1 (`0.9129` vs `0.9149`), whole-doc 15/15 presence (`29/102` vs `33/102`), `cap_on_liability` (`0.7059` vs `0.7778`), `expiry_or_term` value F1 (`0.6809` vs `0.7050`), `non_compete` (`0.8261` vs `0.8780`), `audit_rights` (`0.8500` vs `0.8684`), `license_grant` (`0.8889` vs `0.9057`), and `insurance` (`0.8986` vs `0.9062`).
+- **Highlightability & grounding tail:** `20/1,054` (`1.90%`) quotes could not be highlighted, `38/1,054` (`3.61%`) highlight partially only, and `29/1,054` (`2.75%`) quotes failed strict exact/normalized PDF grounding.
+- **Token & latency overhead:** `+33.3%` total tokens and higher median/max latency than single-call baseline.
+
+### Limitations
+- **No OCR backend installed** — scanned/hybrid pages cannot be OCR'd and are flagged `ocr_unavailable` (`PARTIALLY_COMPLETED`), even when partial digital text exists.
+- **High human review load under `v2.0.0`** — `1,257/1,515` (`82.97%`) fields remain `needs_review` (`+ 22 failed`) because `parties` and all `10` clauses always route to review.
+- **Exact-stem PDF matching (`eval/split.py`)** — `resolve_contract_paths()` does not handle trailing suffixes such as `_Option Agreement` (`Harpoon`).
+- **JSONL overwrite on resume** — resuming a `PARTIALLY_COMPLETED` doc replaces its earlier JSONL telemetry row (reconciled manually from logs in `final_test_report.md`).
+- **Dataset & scope** — evaluated on CUAD English SEC filings (`n=102`); performance on handwritten, heavily scanned, non-English, or non-US agreements is unmeasured. Single-user local key mode only.
+- **Free-tier API limits** — Gemini free tier (`500` RPD on `gemini-3.5-flash-lite`) required resuming across two quota windows and triggered `48` transient `503` retries.
+
+---
+
+## Project Structure
+
+```text
+├── app.py                   # Streamlit workbench UI
+├── GOALS.md                 # Project goals, frozen versions, and Nine Guarantees
+├── requirements.txt         # Pinned dependencies
+├── .env.example             # Backend environment variable template
+├── src/
+│   ├── config.py            # Provider presets, version tags, guardrails
+│   ├── fields.py            # 15 canonical contract fields registry
+│   ├── models.py            # Pydantic schemas
+│   ├── cache.py             # SQLite document/chunk cache
+│   ├── review_store.py      # Isolated SQLite store for human review decisions
+│   ├── ingestion/           # profiler.py, parser.py, normalizer.py, ocr.py, structure_detector.py
+│   ├── llm/                 # client.py (Gemini & Groq adapters, retries, rate limits)
+│   ├── pipeline/            # chunker.py, analysis.py, validator.py, comparison.py, entity_extractor.py
+│   └── ui/                  # theme.py, components.py, pdf_viewer.py
+├── eval/                    # split.py, baseline.py, runner.py, pdf_eval.py, scorer.py, rules & results/
+└── tests/                   # unittest suite (test_pipeline.py, test_eval.py, test_phase3.py)
+```
+
+---
+
+## Dataset Attribution
+
+Evaluation uses the **Contract Understanding Atticus Dataset (CUAD v1)** by **The Atticus Project**, licensed under **[Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)**.
+
+> Hendrycks, D., Burns, C., Chen, A., & Ball, S. (2021). *CUAD: An Expert-Annotated NLP Dataset for Legal Contract Review.* NeurIPS Datasets and Benchmarks.
+
+The CUAD dataset (`data/`) and local caches (`.cache/`) are excluded from version control via `.gitignore`.
