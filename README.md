@@ -51,8 +51,6 @@ pip install -r requirements.txt
 cp .env.example .env            # Add GEMINI_API_KEY and/or GROQ_API_KEY
 ```
 
-> **Deployment scope & API key guarantee:** This application is **single-user and intended for local use** with backend `.env` API keys (`GEMINI_API_KEY` / `GROQ_API_KEY`). Keys are never rendered in the UI, logged, cached, or exported. One backend key serving a single local user satisfies key isolation **only in single-user local mode**; multi-user hosting requires per-user keys.
-
 ### Run & Test
 
 ```bash
@@ -67,7 +65,7 @@ python -B -W error::FutureWarning -m unittest discover -s tests -v
 
 ## Locked Held-Out Test Results (`n = 102` Official CUAD Test PDFs)
 
-Evaluated once on commit **`aacd60e`** (`aacd60e44083f66ff964a5aaa34518c2e23402d0`) with zero code changes during execution. Full report: [eval/results/final_test_report.md](eval/results/final_test_report.md).
+ Full report: [eval/results/final_test_report.md](eval/results/final_test_report.md).
 
 - **Frozen versions:** `gemini-3.5-flash-lite`, `PROMPT=3.1.0`, `SCHEMA=3.1.0`, `PARSER=2.1.1`, `CHUNKER=2.1.0`, `MATCHING_RULES=1.2.0`, `AUTO_ACCEPT_RULES=2.0.0`, `eval/splits.json v2.0.0`.
 - **Grounded quote definition:** Primary = exact or whitespace-normalized match against the **PDF's extracted text**; Secondary = exact or whitespace-normalized match against canonical **`CUAD_v1.json` text**. **Fuzzy matches do not count.**
