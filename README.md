@@ -2,10 +2,7 @@
 
 A local, single-user legal contract analysis workstation that extracts **15 canonical contract fields** (5 core fields + 10 high-value clauses) from PDFs with **verbatim quote provenance**, **page/character offsets**, **deterministic verification & review gating**, **isolated human accept/correct storage**, **PDF quote highlighting**, and **semantic contract comparison**.
 
-> **Screenshot**
->
-> <!-- Replace with a captured Extraction Studio screenshot, e.g. docs/screenshot.png -->
-> _[Screenshot placeholder — Extraction Studio showing PDF highlight view, extracted fields, and review status]_
+![Extraction Studio — Contract Intelligence Dashboard](dashboard-snapshot.png)
 
 ---
 
